@@ -71,6 +71,8 @@ O firmware pronto está em:
 hardwares/esp8266_rfid_ponto.ino
 ```
 
+Antes de compilar, copie `hardwares/esp8266_secrets.example.h` para `hardwares/esp8266_secrets.h` e configure SSID, senha Wi-Fi e, se necessário, a chave `PONTO_API_KEY`. O arquivo com credenciais reais é ignorado pelo Git.
+
 ### Como gravar os alunos e associar os UID
 
 Para criar uma conta, entre no EcoView com uma conta administradora e acesse **Meu Cartão**. No formulário **Criar conta e vincular cartão**, informe nome, sobrenome, usuário, categoria, UID, meta semanal e uma senha temporária com pelo menos 12 caracteres. O administrador pode digitar a senha ou gerar uma aleatória no navegador. A senha é armazenada somente como hash; entregue-a ao usuário por um canal privado. No primeiro login, o usuário será obrigado a escolher uma senha pessoal com pelo menos 12 caracteres antes de acessar o sistema. O perfil e o cartão são salvos juntos, e o site impede cadastrar usuário ou UID duplicado.
@@ -124,12 +126,12 @@ O script:
 O firmware em `hardwares/esp8266_rfid_ponto.ino`:
 - lê o UID com o MFRC522
 - emite bip com lógica invertida no buzzer
-- envia o UID via `POST` em `text/plain` para `/api/ponto/` com o cabeçalho `X-API-KEY`
+- envia o UID em JSON via `POST` para `/api/ponto/`, incluindo `X-API-KEY` quando configurada
 - não chama mais o Google Apps Script
 
 Configure a mesma chave `PONTO_API_KEY` no `.env` do Django e em `ECOVIEW_API_KEY` no firmware antes de gravá-lo. O firmware de ponto usa `https://ecotecview.duckdns.org/api/ponto/` com validação TLS pelo certificado raiz ISRG Root X1. Ele sincroniza o relógio via NTP para validar o período do certificado; a rede precisa permitir DNS e NTP de saída, além de HTTPS. Se o domínio ou a CA do servidor mudar, atualize o firmware e grave-o novamente.
 
-Se o ESP8266 retornar `Código: -1` no envio ao Django, verifique a URL, o acesso HTTPS ao domínio e a sincronização NTP indicada no monitor serial.
+Se o ESP8266 retornar `HTTP -1`, o monitor serial registra o IP resolvido por DNS, heap livre e o erro BearSSL para diferenciar falhas de DNS, memória e handshake TLS. Confira também a sincronização NTP indicada no monitor serial.
 Garanta que:
 - `ECOVIEW_API_URL` use o domínio que corresponde ao certificado TLS do Nginx
 - o Django/Gunicorn esteja escutando na rede (`0.0.0.0` ou via nginx)

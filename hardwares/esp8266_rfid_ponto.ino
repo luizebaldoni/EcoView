@@ -1,19 +1,18 @@
 #include <SPI.h>
 #include <MFRC522.h>
 #include <ESP8266WiFi.h>
-#include <WiFiClientSecureBearSSL.h>
 #include <ESP8266HTTPClient.h>
+#include <WiFiClient.h>
+#include <WiFiClientSecureBearSSL.h>
 #include <time.h>
+#include "esp8266_secrets.h"
 
-// ======================
-// CONFIGURAÇÕES DE REDE
-// ======================
-const char* WIFI_SSID = "SUA_REDE_WIFI";
-const char* WIFI_PASSWORD = "SUA_SENHA_WIFI";
-
-// HTTPS do domínio: o certificado é validado pela CA raiz ISRG Root X1 abaixo.
+// ============================================================================
+// CONFIGURAÇÕES DE REDE E API ECOVIEW
+// ============================================================================
+// Endpoint do Django EcoView (suporta automaticamente http:// ou https://)
 const char* ECOVIEW_API_URL = "https://ecotecview.duckdns.org/api/ponto/";
-const char* ECOVIEW_API_KEY = "replace-with-a-long-random-shared-key";
+const char* ECOVIEW_HOST = "ecotecview.duckdns.org";
 
 static const char ECOVIEW_ROOT_CA[] PROGMEM = R"EOF(
 -----BEGIN CERTIFICATE-----
@@ -49,39 +48,112 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
 -----END CERTIFICATE-----
 )EOF";
 
-// ======================
-// PINAGEM RFID + BUZZER
-// ======================
-// ESP8266 NodeMCU/Wemos D1 mini
-// D1 = GPIO5 | D2 = GPIO4 | D8 = GPIO15
-#define BUZZER_PIN 5   // D1
-#define SS_PIN 15      // D8
-#define RST_PIN 4      // D2
-
-MFRC522 mfrc522(SS_PIN, RST_PIN);
-BearSSL::WiFiClientSecure secureClient;
 BearSSL::X509List rootCA(ECOVIEW_ROOT_CA);
 
-// Evita múltiplas leituras seguidas do mesmo cartão
-unsigned long lastReadAt = 0;
-const unsigned long READ_COOLDOWN_MS = 3500;
+// ============================================================================
+// PINAGEM RFID + BUZZER (NodeMCU / Wemos D1 mini)
+// D1 = GPIO5 | D2 = GPIO4 | D8 = GPIO15
+// ============================================================================
+#define BUZZER_PIN 5   // D1
+#define SS_PIN     15  // D8
+#define RST_PIN    4   // D2
+
+// Lógica invertida do buzzer ativo: LOW = liga, HIGH = desliga
+#define BUZZER_ON  LOW
+#define BUZZER_OFF HIGH
+
+// ============================================================================
+// CONSTANTES DE TEMPO E WATCHDOG
+// ============================================================================
+const uint16_t HTTP_TIMEOUT_MS = 10000;            // Timeout HTTP de 10 segundos
+const unsigned long READ_COOLDOWN_MS = 3500;       // Debounce entre leituras
+const unsigned long WIFI_CONNECT_TIMEOUT_MS = 15000;
+const unsigned long WIFI_RETRY_INTERVAL_MS = 10000;
 const time_t MIN_VALID_TIME = 1700000000;
 
-String uidToHex(const byte *buffer, byte bufferSize) {
+MFRC522 mfrc522(SS_PIN, RST_PIN);
+
+unsigned long lastReadAt = 0;
+unsigned long lastWifiAttemptAt = 0;
+
+// ============================================================================
+// FEEDBACK SONORO NO BUZZER
+// ============================================================================
+void delaySeguro(unsigned long ms) {
+  unsigned long inicio = millis();
+  while (millis() - inicio < ms) {
+    ESP.wdtFeed();
+    yield();
+    delay(10);
+  }
+}
+
+void tocarBip(unsigned long duracaoMs) {
+  digitalWrite(BUZZER_PIN, BUZZER_ON);
+  delaySeguro(duracaoMs);
+  digitalWrite(BUZZER_PIN, BUZZER_OFF);
+}
+
+// 1 bipe curto na leitura do cartão
+void bipLeitura() {
+  tocarBip(80);
+}
+
+// 1 bipe longo no sucesso HTTP 200
+void bipSucesso() {
+  delaySeguro(80);
+  tocarBip(500);
+}
+
+// 4 bipes curtos em caso de erro
+void bipErro() {
+  delaySeguro(80);
+  for (int i = 0; i < 4; i++) {
+    tocarBip(80);
+    if (i < 3) {
+      delaySeguro(80);
+    }
+  }
+}
+
+String uidToHex(const byte* buffer, byte bufferSize) {
   String uid = "";
   for (byte i = 0; i < bufferSize; i++) {
-    if (buffer[i] < 0x10) uid += "0";
+    if (buffer[i] < 0x10) {
+      uid += "0";
+    }
     uid += String(buffer[i], HEX);
   }
   uid.toUpperCase();
   return uid;
 }
 
-void emitirBip() {
-  // Lógica invertida: LOW = liga, HIGH = desliga
-  digitalWrite(BUZZER_PIN, LOW);
-  delay(100);
-  digitalWrite(BUZZER_PIN, HIGH);
+bool conectarWiFi() {
+  if (WiFi.status() == WL_CONNECTED) {
+    return true;
+  }
+
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.persistent(true);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+
+  Serial.print("[WIFI] Conectando");
+  unsigned long inicio = millis();
+  while (WiFi.status() != WL_CONNECTED && (millis() - inicio < WIFI_CONNECT_TIMEOUT_MS)) {
+    delaySeguro(300);
+    Serial.print('.');
+  }
+  Serial.println();
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.print("[WIFI] Conectado! IP: ");
+    Serial.println(WiFi.localIP());
+    return true;
+  }
+
+  Serial.println("[WIFI] Falha ao conectar (nova tentativa automática em breve).");
+  return false;
 }
 
 bool sincronizarHorario() {
@@ -93,88 +165,187 @@ bool sincronizarHorario() {
   Serial.print("[NTP] Sincronizando horário");
   const unsigned long startedAt = millis();
   while (time(nullptr) < MIN_VALID_TIME && millis() - startedAt < 20000) {
-    delay(250);
+    delaySeguro(250);
     Serial.print('.');
   }
   Serial.println();
 
   if (time(nullptr) < MIN_VALID_TIME) {
-    Serial.println("[ERRO] Horário indisponível; não é possível validar o certificado HTTPS.");
+    Serial.println("[ERRO] NTP não sincronizou; HTTPS cancelado para manter a validação do certificado.");
     return false;
   }
+
+  Serial.printf("[NTP] Horário sincronizado: %lu\n", static_cast<unsigned long>(time(nullptr)));
   return true;
 }
 
-bool enviarUIDParaServidor(const String& uid) {
+void diagnosticarRede() {
+  IPAddress serverIP;
+  const int dnsResult = WiFi.hostByName(ECOVIEW_HOST, serverIP);
+  Serial.printf("[NET] Heap livre: %u bytes\n", ESP.getFreeHeap());
+  if (dnsResult == 1) {
+    Serial.printf("[NET] DNS %s -> %s\n", ECOVIEW_HOST, serverIP.toString().c_str());
+  } else {
+    Serial.printf("[NET] Falha DNS para %s (resultado %d)\n", ECOVIEW_HOST, dnsResult);
+  }
+}
+
+void diagnosticarTls(BearSSL::WiFiClientSecure& client, const char* contexto) {
+  char error[160] = {};
+  const int errorCode = client.getLastSSLError(error, sizeof(error));
+  Serial.printf("[TLS] %s: erro BearSSL=%d, detalhe=%s, heap livre=%u bytes\n",
+                contexto, errorCode, error[0] ? error : "sem detalhe",
+                ESP.getFreeHeap());
+}
+
+void configurarClienteTls(BearSSL::WiFiClientSecure& client) {
+  client.setTrustAnchors(&rootCA);
+  client.setTimeout(HTTP_TIMEOUT_MS);
+}
+
+// ============================================================================
+// COMUNICAÇÃO HTTP/HTTPS COM O ECOVIEW (/api/ponto/)
+// ============================================================================
+void verificarSaudeServidor() {
   if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("[ERRO] Wi-Fi desconectado.");
-    return false;
+    return;
   }
 
-  if (!sincronizarHorario()) {
+  String pingUrl = String(ECOVIEW_API_URL);
+  pingUrl += (pingUrl.indexOf('?') >= 0) ? "&ping=1" : "?ping=1";
+  diagnosticarRede();
+
+  if (pingUrl.startsWith("https://") && !sincronizarHorario()) {
+    return;
+  }
+
+  HTTPClient http;
+  http.setTimeout(HTTP_TIMEOUT_MS);
+
+  bool started = false;
+  WiFiClient plainClient;
+  WiFiClientSecure secureClient;
+
+  if (pingUrl.startsWith("https://")) {
+    configurarClienteTls(secureClient);
+    started = http.begin(secureClient, pingUrl);
+  } else {
+    started = http.begin(plainClient, pingUrl);
+  }
+
+  if (!started) {
+    Serial.println("[HEALTH] Não foi possível iniciar cliente HTTP para healthcheck.");
+    return;
+  }
+
+  ESP.wdtFeed();
+  int httpCode = http.GET();
+  ESP.wdtFeed();
+
+  if (httpCode <= 0 && pingUrl.startsWith("https://")) {
+    diagnosticarTls(secureClient, "healthcheck");
+  }
+  Serial.printf("[HEALTH] GET %s -> HTTP %d (%s)\n", pingUrl.c_str(), httpCode, http.getString().c_str());
+  http.end();
+}
+
+bool enviarPontoEcoView(const String& uid) {
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("[ERRO] Wi-Fi desconectado. Tentando reconectar...");
+    if (!conectarWiFi()) {
+      return false;
+    }
+  }
+
+  String url = String(ECOVIEW_API_URL);
+  diagnosticarRede();
+  if (url.startsWith("https://") && !sincronizarHorario()) {
     return false;
   }
 
   HTTPClient http;
-  if (!http.begin(secureClient, ECOVIEW_API_URL)) {
-    Serial.println("[ERRO] Falha ao iniciar HTTP client para o servidor Django.");
+  http.setTimeout(HTTP_TIMEOUT_MS);
+
+  bool started = false;
+  WiFiClient plainClient;
+  WiFiClientSecure secureClient;
+
+  if (url.startsWith("https://")) {
+    configurarClienteTls(secureClient);
+    started = http.begin(secureClient, url);
+  } else {
+    started = http.begin(plainClient, url);
+  }
+
+  if (!started) {
+    Serial.println("[ERRO] Falha ao inicializar conexão HTTP com o EcoView.");
     return false;
   }
 
-  http.setTimeout(15000);
-  http.addHeader("Content-Type", "text/plain");
-  http.addHeader("X-API-KEY", ECOVIEW_API_KEY);
-  int httpCode = http.POST(uid);
-  String response = http.getString();
+  http.addHeader("Content-Type", "application/json");
+  if (strlen(ECOVIEW_API_KEY) > 0) {
+    http.addHeader("X-API-KEY", ECOVIEW_API_KEY);
+  }
 
-  Serial.printf("[HTTP] Código: %d\n", httpCode);
-  Serial.printf("[HTTP] Resposta: %s\n", response.c_str());
+  String payload = "{\"uid\":\"" + uid + "\"}";
+
+  ESP.wdtFeed();
+  int httpCode = http.POST(payload);
+  ESP.wdtFeed();
+
+  if (httpCode <= 0 && url.startsWith("https://")) {
+    diagnosticarTls(secureClient, "POST ponto");
+  }
+  String response = (httpCode > 0) ? http.getString() : http.errorToString(httpCode);
+  Serial.printf("[API] POST %s -> HTTP %d\n", url.c_str(), httpCode);
+  Serial.printf("[API] Resposta: %s\n", response.c_str());
 
   http.end();
-  return httpCode > 0 && httpCode < 400;
+  return httpCode == HTTP_CODE_OK;
 }
 
-void conectarWiFi() {
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-
-  Serial.print("Conectando ao Wi-Fi");
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
-    Serial.print('.');
-  }
-  Serial.println();
-  Serial.print("Wi-Fi conectado. IP: ");
-  Serial.println(WiFi.localIP());
-}
-
+// ============================================================================
+// SETUP & LOOP PRINCIPAL
+// ============================================================================
 void setup() {
   Serial.begin(115200);
-  delay(300);
+  delay(200);
+  Serial.println("\n=== EcoView Leitor RFID de Ponto (ESP8266) ===");
 
   pinMode(BUZZER_PIN, OUTPUT);
-  digitalWrite(BUZZER_PIN, HIGH); // silêncio no boot
+  digitalWrite(BUZZER_PIN, BUZZER_OFF);
+
+  ESP.wdtEnable(WDTO_8S);
 
   SPI.begin();
   mfrc522.PCD_Init();
+  Serial.println("[RFID] Módulo MFRC522 inicializado.");
 
-  secureClient.setTrustAnchors(&rootCA);
-  conectarWiFi();
-  sincronizarHorario();
-  Serial.println("Aproxime o cartão RFID do leitor...");
+  if (conectarWiFi()) {
+    verificarSaudeServidor();
+  }
+
+  Serial.println("[PRONTO] Aproxime o cartão RFID do leitor...");
 }
 
 void loop() {
+  ESP.wdtFeed();
+
   if (WiFi.status() != WL_CONNECTED) {
-    conectarWiFi();
+    unsigned long agora = millis();
+    if (agora - lastWifiAttemptAt >= WIFI_RETRY_INTERVAL_MS) {
+      lastWifiAttemptAt = agora;
+      conectarWiFi();
+    }
   }
 
-  // Aguarda um cartão novo
   if (!mfrc522.PICC_IsNewCardPresent()) {
+    delay(20);
     return;
   }
 
   if (!mfrc522.PICC_ReadCardSerial()) {
+    delay(20);
     return;
   }
 
@@ -186,26 +357,23 @@ void loop() {
   }
 
   String uid = uidToHex(mfrc522.uid.uidByte, mfrc522.uid.size);
-  Serial.print("UID lido: ");
-  Serial.println(uid);
+  Serial.printf("[RFID] Cartão lido: %s\n", uid.c_str());
 
-  emitirBip();
+  // 1 bipe curto na leitura do cartão
+  bipLeitura();
 
-  bool okServidor = enviarUIDParaServidor(uid);
-
-  if (okServidor) {
-    Serial.println("[OK] Ponto enviado ao servidor com sucesso.");
+  bool sucesso = enviarPontoEcoView(uid);
+  if (sucesso) {
+    Serial.println("[OK] Ponto registrado com sucesso no EcoView.");
+    bipSucesso(); // 1 bipe longo no sucesso HTTP 200
   } else {
-    Serial.println("[ERRO] Falha ao enviar ponto ao servidor.");
+    Serial.println("[ERRO] Falha ao registrar ponto no EcoView.");
+    bipErro();    // 4 bipes curtos em caso de erro
   }
 
-  if (okServidor) {
-    lastReadAt = now;
-  }
+  lastReadAt = millis();
 
-  // Finaliza a comunicação com o cartão
   mfrc522.PICC_HaltA();
   mfrc522.PCD_StopCrypto1();
-
-  delay(250);
+  delaySeguro(200);
 }

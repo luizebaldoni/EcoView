@@ -26,6 +26,7 @@ jobs:
           SERVER_USER: ${{ secrets.SERVER_USER }}
         run: |
           ssh -i ~/.ssh/id_rsa $SERVER_USER@$SERVER_IP << 'EOF'
+            set -euo pipefail
             cd /home/ubuntu/ecoview/EcoView
             git pull origin main
             source /home/ubuntu/ecoview/venv/bin/activate
