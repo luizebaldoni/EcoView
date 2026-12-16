@@ -128,11 +128,11 @@ O firmware em `hardwares/esp8266_rfid_ponto.ino`:
 - envia o UID via `POST` em `text/plain` para `/api/ponto/` com o cabeçalho `X-API-KEY`
 - não chama mais o Google Apps Script
 
-Configure a mesma chave `PONTO_API_KEY` no `.env` do Django e em `ECOVIEW_API_KEY` no firmware antes de gravá-lo. O firmware de ponto aponta para `http://10.5.1.100/api/ponto/`, e o Nginx deste deploy atende HTTP na porta 80. Se o IP do servidor mudar, atualize `ECOVIEW_API_URL`, o `server_name` do Nginx e inclua o IP em `DJANGO_ALLOWED_HOSTS`. Para tráfego fora de uma rede confiável, configure TLS no Nginx antes de transmitir a chave.
+Configure a mesma chave `PONTO_API_KEY` no `.env` do Django e em `ECOVIEW_API_KEY` no firmware antes de gravá-lo. O firmware de ponto usa `https://ecotecview.duckdns.org/api/ponto/` com validação TLS pelo certificado raiz ISRG Root X1. Ele sincroniza o relógio via NTP para validar o período do certificado; a rede precisa permitir DNS e NTP de saída, além de HTTPS. Se o domínio ou a CA do servidor mudar, atualize o firmware e grave-o novamente.
 
-Se o ESP8266 retornar `Código: -1` no envio ao Django, normalmente é porque a URL/protocolo do backend está errado ou o servidor não está acessível na rede local. O firmware usa `WiFiClient` sem TLS; não use `https://` com essa configuração.
+Se o ESP8266 retornar `Código: -1` no envio ao Django, verifique a URL, o acesso HTTPS ao domínio e a sincronização NTP indicada no monitor serial.
 Garanta que:
-- `ECOVIEW_API_URL` aponte para o endereço alcançável pelo ESP8266 e use `http://` quando o Nginx estiver somente na porta 80
+- `ECOVIEW_API_URL` use o domínio que corresponde ao certificado TLS do Nginx
 - o Django/Gunicorn esteja escutando na rede (`0.0.0.0` ou via nginx)
 - o IP do servidor esteja liberado em `ALLOWED_HOSTS` quando `DEBUG = False`
 
