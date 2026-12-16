@@ -73,17 +73,16 @@ hardwares/esp8266_rfid_ponto.ino
 
 ### Como gravar os alunos e associar os UID
 
-Execute o script abaixo para criar/atualizar os usuários IC e vincular os cartões:
+Para criar uma conta, entre no EcoView com uma conta administradora e acesse **Meu Cartão**. No formulário **Criar conta e vincular cartão**, informe nome, sobrenome, usuário, categoria, UID, meta semanal e uma senha temporária com pelo menos 12 caracteres. O administrador pode digitar a senha ou gerar uma aleatória no navegador. A senha é armazenada somente como hash; entregue-a ao usuário por um canal privado. No primeiro login, o usuário será obrigado a escolher uma senha pessoal com pelo menos 12 caracteres antes de acessar o sistema. O perfil e o cartão são salvos juntos, e o site impede cadastrar usuário ou UID duplicado.
 
-```bash
-python scripts/seed_ic_cards.py
-```
-
-Para simular sem salvar nada:
+O cadastro abaixo cria os usuários IC que ainda não existem, adiciona-os ao grupo `ic`, cria/atualiza o perfil e associa cada UID ao usuário. Execute primeiro em simulação e depois no servidor para aplicar:
 
 ```bash
 python scripts/seed_ic_cards.py --dry-run
+python scripts/seed_ic_cards.py
 ```
+
+Novas contas do script de provisionamento ficam sem senha utilizável; o script preserva as senhas existentes e interrompe se um UID já estiver vinculado a outro usuário. Para novos usuários e senhas temporárias, prefira o formulário administrativo no site.
 
 UID cadastrados no script:
 

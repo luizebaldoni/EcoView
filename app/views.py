@@ -10,7 +10,8 @@ from datetime import datetime, timedelta
 from functools import wraps
 
 from django import forms
-from django.contrib.auth import authenticate, login, logout
+from django.contrib import messages
+from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.models import User, Group
@@ -623,28 +624,146 @@ class CartaoRFIDForm(forms.ModelForm):
         }
 
 
+class PerfilComCartaoForm(forms.Form):
+    GROUP_CHOICES = (
+        ('ic', 'Iniciação Científica / Aluno'),
+        ('adm', 'Administrador'),
+        ('professor', 'Professor'),
+        ('mestrado', 'Mestrado'),
+        ('doutorado', 'Doutorado'),
+    )
+
+    first_name = forms.CharField(
+        label='Nome',
+        max_length=150,
+        widget=forms.TextInput(attrs={'class': 'form-control bg-light border-0'}),
+    )
+    last_name = forms.CharField(
+        label='Sobrenome',
+        max_length=150,
+        widget=forms.TextInput(attrs={'class': 'form-control bg-light border-0'}),
+    )
+    username = forms.CharField(
+        label='Usuário para login',
+        max_length=150,
+        widget=forms.TextInput(attrs={'class': 'form-control bg-light border-0'}),
+    )
+    email = forms.EmailField(
+        label='E-mail (opcional)',
+        required=False,
+        widget=forms.EmailInput(attrs={'class': 'form-control bg-light border-0'}),
+    )
+    group_name = forms.ChoiceField(
+        label='Categoria da conta',
+        choices=GROUP_CHOICES,
+        widget=forms.Select(attrs={'class': 'form-select bg-light border-0'}),
+    )
+    uid = forms.CharField(
+        label='UID do cartão RFID',
+        max_length=50,
+        widget=forms.TextInput(attrs={'class': 'form-control bg-light border-0', 'placeholder': 'Ex: 0417796A2F6481'}),
+    )
+    temporary_password = forms.CharField(
+        label='Senha temporária',
+        min_length=12,
+        widget=forms.PasswordInput(attrs={
+            'class': 'form-control bg-light border-0',
+            'autocomplete': 'new-password',
+            'id': 'id_temporary_password',
+        }),
+        help_text='Informe pelo menos 12 caracteres ou gere uma senha. Copie-a antes de salvar; ela não será exibida novamente.',
+    )
+    meta_semanal_horas = forms.IntegerField(
+        label='Meta semanal (horas)',
+        min_value=1,
+        initial=20,
+        widget=forms.NumberInput(attrs={'class': 'form-control bg-light border-0'}),
+    )
+
+    def clean_username(self):
+        username = self.cleaned_data['username'].strip()
+        if User.objects.filter(username__iexact=username).exists():
+            raise forms.ValidationError('Este nome de usuário já está cadastrado.')
+        return username
+
+    def clean_email(self):
+        email = self.cleaned_data['email'].strip()
+        if email and User.objects.filter(email__iexact=email).exists():
+            raise forms.ValidationError('Este e-mail já está cadastrado.')
+        return email
+
+    def clean_uid(self):
+        uid = normalize_rfid_uid(self.cleaned_data['uid'])
+        if not uid:
+            raise forms.ValidationError('Informe um UID válido.')
+        if CartaoRFID.objects.filter(uid__iexact=uid).exists():
+            raise forms.ValidationError('Este UID já está cadastrado.')
+        return uid
+
+
 @login_required
 def ponto_view(request):
     message = None
+    profile_form = PerfilComCartaoForm()
+    card_form = CartaoRFIDForm()
 
-    if user_is_admin_like(request.user) and request.method == 'POST':
-        form = CartaoRFIDForm(request.POST)
-        if form.is_valid():
-            form.save()
-            message = "Cartão vinculado com sucesso!"
-            return redirect('cadastrar_cartao')
-    else:
-        form = CartaoRFIDForm()
+    if request.method == 'POST':
+        if not user_is_admin_like(request.user):
+            return _permission_denied(request)
+        form_type = request.POST.get('form_type')
+        if form_type == 'perfil':
+            profile_form = PerfilComCartaoForm(request.POST)
+            if profile_form.is_valid():
+                with transaction.atomic():
+                    user = User(
+                        username=profile_form.cleaned_data['username'],
+                        first_name=profile_form.cleaned_data['first_name'],
+                        last_name=profile_form.cleaned_data['last_name'],
+                        email=profile_form.cleaned_data['email'],
+                        is_active=True,
+                    )
+                    user.set_password(profile_form.cleaned_data['temporary_password'])
+                    user.save()
+                    group_name = profile_form.cleaned_data['group_name']
+                    grupo, _ = Group.objects.get_or_create(name=group_name)
+                    user.groups.add(grupo)
+                    role = (
+                        PerfilUsuario.ROLE_IC if group_name == 'ic'
+                        else PerfilUsuario.ROLE_ADMIN if group_name == 'adm'
+                        else PerfilUsuario.ROLE_SUPERVISOR
+                    )
+                    PerfilUsuario.objects.create(
+                        user=user,
+                        role=role,
+                        meta_semanal_segundos=profile_form.cleaned_data['meta_semanal_horas'] * 3600,
+                        must_change_password=True,
+                    )
+                    CartaoRFID.objects.create(uid=profile_form.cleaned_data['uid'], usuario=user)
+                messages.success(request, 'Conta criada. O usuário deverá trocar a senha temporária no primeiro login.')
+                return redirect('cadastrar_cartao')
+        elif form_type == 'cartao':
+            card_form = CartaoRFIDForm(request.POST)
+            if card_form.is_valid():
+                card_form.save()
+                messages.success(request, 'Cartão vinculado com sucesso.')
+                return redirect('cadastrar_cartao')
+        else:
+            return JsonResponse({'status': 'error', 'message': 'Formulário inválido'}, status=400)
 
     if user_is_admin_like(request.user):
         registros = RegistroPonto.objects.select_related('cartao', 'usuario').all().order_by('-timestamp')
+        cartoes = CartaoRFID.objects.select_related('usuario').order_by('usuario__first_name', 'usuario__last_name', 'uid')
     else:
         registros = RegistroPonto.objects.select_related('cartao', 'usuario').filter(usuario=request.user).order_by('-timestamp')
+        cartoes = []
 
     context = {
-        'form': form,
+        'form': card_form,
+        'profile_form': profile_form,
         'registros': registros,
+        'cartoes': cartoes,
         'message': message,
+        'is_admin_like': user_is_admin_like(request.user),
     }
     return render(request, 'cadastrar_cartao.html', context)
 
@@ -769,6 +888,9 @@ def login_view(request):
         if user is not None:
             if user_is_authorized_for_login(user):
                 login(request, user)
+                profile = getattr(user, 'perfil', None)
+                if profile and profile.must_change_password:
+                    return redirect('password_change')
                 return redirect('home')
             if not user.is_active:
                 error_message = 'Seu cadastro ainda não foi autorizado pelo administrador.'
@@ -777,6 +899,61 @@ def login_view(request):
         else:
             error_message = 'Usuário ou senha inválidos.'
     return render(request, 'login.html', {'form': form, 'error_message': error_message})
+
+
+class FirstLoginPasswordChangeForm(forms.Form):
+    new_password1 = forms.CharField(
+        label='Nova senha',
+        min_length=12,
+        widget=forms.PasswordInput(attrs={
+            'class': 'form-control bg-light border-0',
+            'autocomplete': 'new-password',
+        }),
+    )
+    new_password2 = forms.CharField(
+        label='Confirme a nova senha',
+        min_length=12,
+        widget=forms.PasswordInput(attrs={
+            'class': 'form-control bg-light border-0',
+            'autocomplete': 'new-password',
+        }),
+    )
+
+    def __init__(self, user, *args, **kwargs):
+        self.user = user
+        super().__init__(*args, **kwargs)
+
+    def clean_new_password1(self):
+        password = self.cleaned_data['new_password1']
+        if self.user.check_password(password):
+            raise forms.ValidationError('A nova senha deve ser diferente da senha temporária.')
+        return password
+
+    def clean(self):
+        cleaned_data = super().clean()
+        password1 = cleaned_data.get('new_password1')
+        password2 = cleaned_data.get('new_password2')
+        if password1 and password2 and password1 != password2:
+            self.add_error('new_password2', 'As senhas não conferem.')
+        return cleaned_data
+
+
+@login_required(login_url='login')
+def password_change(request):
+    profile = getattr(request.user, 'perfil', None)
+    if not profile or not profile.must_change_password:
+        return redirect('home')
+
+    form = FirstLoginPasswordChangeForm(request.user, request.POST or None)
+    if request.method == 'POST' and form.is_valid():
+        request.user.set_password(form.cleaned_data['new_password1'])
+        request.user.save(update_fields=['password'])
+        profile.must_change_password = False
+        profile.save(update_fields=['must_change_password', 'atualizado_em'])
+        update_session_auth_hash(request, request.user)
+        messages.success(request, 'Senha alterada com sucesso.')
+        return redirect('home')
+    return render(request, 'password_change.html', {'form': form})
 
 
 #====== LOGOUT ======#

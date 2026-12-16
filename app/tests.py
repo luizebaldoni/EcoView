@@ -211,6 +211,156 @@ class TestPointWorkflow(TestCase):
         self.assertEqual(accepted.status_code, 302)
         self.assertTrue(CalendarioRegra.objects.filter(nome='Feriado de teste').exists())
 
+    def test_admin_can_create_ic_profile_and_card_together(self):
+        self.client.force_login(self.admin_user)
+        response = self.client.post(reverse('cadastrar_cartao'), {
+            'form_type': 'perfil',
+            'first_name': 'Nova',
+            'last_name': 'Aluna',
+            'username': 'nova_aluna',
+            'email': 'nova@example.com',
+            'group_name': 'ic',
+            'uid': 'aa bb cc 11',
+            'temporary_password': 'temporary-secret-123',
+            'meta_semanal_horas': '12',
+        })
+
+        self.assertEqual(response.status_code, 302)
+        user = User.objects.get(username='nova_aluna')
+        card = CartaoRFID.objects.get(uid='AABBCC11')
+        profile = PerfilUsuario.objects.get(user=user)
+        self.assertEqual(card.usuario, user)
+        self.assertEqual(profile.role, PerfilUsuario.ROLE_IC)
+        self.assertEqual(profile.meta_semanal_segundos, 12 * 3600)
+        self.assertTrue(profile.must_change_password)
+        self.assertTrue(user.groups.filter(name='ic').exists())
+        self.assertTrue(user.is_active)
+        self.assertTrue(user.check_password('temporary-secret-123'))
+
+    def test_ic_cannot_create_profiles(self):
+        self.client.force_login(self.ic_user)
+        response = self.client.post(reverse('cadastrar_cartao'), {
+            'form_type': 'perfil',
+            'first_name': 'Não',
+            'last_name': 'Permitido',
+            'username': 'nao_permitido',
+            'group_name': 'ic',
+            'uid': 'AABBCCDD',
+            'temporary_password': 'temporary-secret-123',
+            'meta_semanal_horas': '20',
+        })
+
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(User.objects.filter(username='nao_permitido').exists())
+
+    def test_admin_cannot_create_profile_with_existing_card_uid(self):
+        self.client.force_login(self.admin_user)
+        response = self.client.post(reverse('cadastrar_cartao'), {
+            'form_type': 'perfil',
+            'first_name': 'Duplicada',
+            'last_name': 'UID',
+            'username': 'duplicate_uid',
+            'group_name': 'ic',
+            'uid': 'abc123',
+            'temporary_password': 'temporary-secret-123',
+            'meta_semanal_horas': '20',
+        })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Este UID já está cadastrado.')
+        self.assertFalse(User.objects.filter(username='duplicate_uid').exists())
+
+    def test_new_admin_category_gets_admin_role_and_must_change_password(self):
+        self.client.force_login(self.admin_user)
+        response = self.client.post(reverse('cadastrar_cartao'), {
+            'form_type': 'perfil',
+            'first_name': 'Novo',
+            'last_name': 'Professor',
+            'username': 'novo_professor',
+            'group_name': 'professor',
+            'uid': 'AA112233',
+            'temporary_password': 'temporary-secret-123',
+            'meta_semanal_horas': '20',
+        })
+
+        self.assertEqual(response.status_code, 302)
+        user = User.objects.get(username='novo_professor')
+        self.assertTrue(user.groups.filter(name='professor').exists())
+        profile = PerfilUsuario.objects.get(user=user)
+        self.assertEqual(profile.role, PerfilUsuario.ROLE_SUPERVISOR)
+        self.assertTrue(profile.must_change_password)
+
+    def test_new_administrator_category_gets_administrator_role(self):
+        self.client.force_login(self.admin_user)
+        response = self.client.post(reverse('cadastrar_cartao'), {
+            'form_type': 'perfil',
+            'first_name': 'Nova',
+            'last_name': 'Administradora',
+            'username': 'nova_administradora',
+            'group_name': 'adm',
+            'uid': 'AA112244',
+            'temporary_password': 'temporary-secret-123',
+            'meta_semanal_horas': '20',
+        })
+
+        self.assertEqual(response.status_code, 302)
+        user = User.objects.get(username='nova_administradora')
+        profile = PerfilUsuario.objects.get(user=user)
+        self.assertTrue(user.groups.filter(name='adm').exists())
+        self.assertEqual(profile.role, PerfilUsuario.ROLE_ADMIN)
+        self.assertTrue(profile.must_change_password)
+
+    def test_first_login_requires_password_change_before_access(self):
+        user = User.objects.create_user(
+            username='first_login_user',
+            password='temporary-secret-123',
+            first_name='Primeiro',
+            last_name='Login',
+        )
+        user.groups.add(self.ic_group)
+        profile = PerfilUsuario.objects.create(
+            user=user,
+            role=PerfilUsuario.ROLE_IC,
+            must_change_password=True,
+        )
+
+        login_response = self.client.post(reverse('login'), {
+            'username': 'first_login_user',
+            'password': 'temporary-secret-123',
+        })
+        self.assertRedirects(login_response, reverse('password_change'))
+        self.assertRedirects(self.client.get(self.dashboard_url), reverse('password_change'))
+
+        change_response = self.client.post(reverse('password_change'), {
+            'new_password1': 'new-personal-password-456',
+            'new_password2': 'new-personal-password-456',
+        })
+        self.assertRedirects(change_response, reverse('home'))
+        profile.refresh_from_db()
+        user.refresh_from_db()
+        self.assertFalse(profile.must_change_password)
+        self.assertTrue(user.check_password('new-personal-password-456'))
+        self.assertEqual(self.client.get(self.dashboard_url).status_code, 200)
+
+    def test_first_login_password_must_match_and_differ_from_temporary(self):
+        user = User.objects.create_user(username='password_change_user', password='temporary-secret-123')
+        user.groups.add(self.ic_group)
+        PerfilUsuario.objects.create(user=user, role=PerfilUsuario.ROLE_IC, must_change_password=True)
+        self.client.force_login(user)
+
+        reused = self.client.post(reverse('password_change'), {
+            'new_password1': 'temporary-secret-123',
+            'new_password2': 'temporary-secret-123',
+        })
+        self.assertEqual(reused.status_code, 200)
+
+        mismatch = self.client.post(reverse('password_change'), {
+            'new_password1': 'new-personal-password-456',
+            'new_password2': 'different-personal-password',
+        })
+        self.assertEqual(mismatch.status_code, 200)
+        self.assertTrue(PerfilUsuario.objects.get(user=user).must_change_password)
+
 
 class TestImportRfidExcel(TestCase):
     def test_imports_registers_from_excel_idempotently_and_supports_dry_run(self):
@@ -240,3 +390,35 @@ class TestImportRfidExcel(TestCase):
         self.assertIsNone(unknown_record.usuario)
         self.assertEqual(unknown_record.nome_aluno, 'Não Cadastrado')
         self.assertEqual(unknown_record.tipo_movimento, RegistroPonto.SAIDA)
+
+
+class TestSeedRfidCards(TestCase):
+    def test_seed_creates_user_without_password_and_preserves_existing_password(self):
+        from scripts.seed_ic_cards import ALUNOS, ensure_user
+
+        aluno = ALUNOS[0]
+        user = ensure_user(aluno)
+        self.assertFalse(user.has_usable_password())
+
+        user.set_password('existing-secure-password')
+        user.save(update_fields=['password'])
+        original_password_hash = user.password
+        ensure_user(aluno)
+        user.refresh_from_db()
+
+        self.assertEqual(user.password, original_password_hash)
+        self.assertTrue(user.check_password('existing-secure-password'))
+
+    def test_seed_refuses_to_reassign_a_card_owned_by_another_user(self):
+        from scripts.seed_ic_cards import ALUNOS, ensure_card, ensure_user
+
+        aluno = ALUNOS[0]
+        intended_user = ensure_user(aluno)
+        existing_owner = User.objects.create_user(username='other-card-owner')
+        card = CartaoRFID.objects.create(uid=aluno.uid, usuario=existing_owner)
+
+        with self.assertRaisesRegex(ValueError, 'já está associado a outro usuário'):
+            ensure_card(intended_user, aluno.uid)
+
+        card.refresh_from_db()
+        self.assertEqual(card.usuario_id, existing_owner.id)

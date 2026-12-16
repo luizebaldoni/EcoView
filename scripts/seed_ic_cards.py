@@ -49,7 +49,7 @@ ALUNOS = [
 ]
 
 
-def ensure_user(aluno: Aluno, password: str, dry_run: bool = False) -> User:
+def ensure_user(aluno: Aluno, dry_run: bool = False) -> User:
     user = User.objects.filter(username=aluno.username).first()
     if user:
         changed = False
@@ -64,9 +64,6 @@ def ensure_user(aluno: Aluno, password: str, dry_run: bool = False) -> User:
             changed = True
         if changed and not dry_run:
             user.save()
-        if not dry_run:
-            user.set_password(password)
-            user.save(update_fields=["password"])
     else:
         user = User(
             username=aluno.username,
@@ -74,8 +71,8 @@ def ensure_user(aluno: Aluno, password: str, dry_run: bool = False) -> User:
             last_name=aluno.last_name,
             is_active=True,
         )
+        user.set_unusable_password()
         if not dry_run:
-            user.set_password(password)
             user.save()
 
     return user
@@ -94,6 +91,11 @@ def ensure_role(user: User, meta_semanal_segundos: int, dry_run: bool = False) -
 def ensure_card(user: User, uid: str, dry_run: bool = False) -> CartaoRFID:
     cartao = CartaoRFID.objects.filter(uid=uid).first()
     if cartao:
+        if cartao.usuario_id and cartao.usuario_id != user.pk:
+            raise ValueError(
+                f"UID {uid} já está associado a outro usuário "
+                f"({cartao.usuario.username}); revise o cadastro antes de reassociar."
+            )
         if cartao.usuario_id != user.id and not dry_run:
             cartao.usuario = user
             cartao.save(update_fields=["usuario"])
@@ -106,7 +108,6 @@ def ensure_card(user: User, uid: str, dry_run: bool = False) -> CartaoRFID:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Cadastra alunos IC e associa UID RFID ao usuário.")
-    parser.add_argument("--password", default="123456", help="Senha inicial para todos os alunos (default: 123456)")
     parser.add_argument("--dry-run", action="store_true", help="Mostra o que seria criado sem salvar no banco")
     args = parser.parse_args()
 
@@ -116,12 +117,14 @@ def main() -> int:
 
     print("== Cadastro de alunos/UID ==")
     for aluno in ALUNOS:
-        user = ensure_user(aluno, args.password, dry_run=args.dry_run)
+        user_existed = User.objects.filter(username=aluno.username).exists()
+        user = ensure_user(aluno, dry_run=args.dry_run)
         if not args.dry_run and grupo_ic:
             user.groups.add(grupo_ic)
         ensure_role(user, aluno.meta_semanal_horas * 3600, dry_run=args.dry_run)
         ensure_card(user, aluno.uid, dry_run=args.dry_run)
-        print(f"- {aluno.first_name} {aluno.last_name} -> {aluno.uid} ({aluno.username})")
+        status = "existente" if user_existed else "novo, senha ainda não definida"
+        print(f"- {aluno.first_name} {aluno.last_name} -> {aluno.uid} ({aluno.username}; {status})")
 
     if args.dry_run:
         print("\nDry-run concluído: nada foi salvo.")
@@ -133,4 +136,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

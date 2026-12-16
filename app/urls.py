@@ -16,6 +16,7 @@ urlpatterns = [
     path('tables/', views.select_table, name='select_table'),
     path('table/<str:project>/', views.data_table_project, name='data_table_project'),
     path('login/', views.login_view, name='login'),
+    path('conta/alterar-senha/', views.password_change, name='password_change'),
     path('register/', views.register_view, name='register'),
     path('logout/', views.logout_view, name='logout'),
     path('api/verifica_cartao/', views.verifica_cartao, name='verifica_cartao'),

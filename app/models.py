@@ -47,6 +47,7 @@ class PerfilUsuario(models.Model):
     role = models.CharField(max_length=20, choices=ROLE_CHOICES, default=ROLE_IC)
     meta_semanal_segundos = models.PositiveIntegerField(default=20 * 60 * 60, verbose_name='Meta semanal (segundos)')
     data_inicio = models.DateField(null=True, blank=True, verbose_name='Data de início')
+    must_change_password = models.BooleanField(default=False, verbose_name='Deve alterar a senha no próximo login')
     ativo = models.BooleanField(default=True)
     criado_em = models.DateTimeField(auto_now_add=True)
     atualizado_em = models.DateTimeField(auto_now=True)

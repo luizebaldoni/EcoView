@@ -25,6 +25,7 @@ Server deployment checklist for EcoView
 
 5.1) Sync users/groups and seed RFID cards
    python scripts/sync_authorized_users.py
+   python scripts/seed_ic_cards.py --dry-run
    python scripts/seed_ic_cards.py
 
 6) Collect static
@@ -47,8 +48,7 @@ Server deployment checklist for EcoView
 
 Tip:
 - If login on the server says the user is not in an authorized group, re-run `python scripts/sync_authorized_users.py`.
-- If RFID cards/users are missing, run `python scripts/seed_ic_cards.py` to create the UID bindings.
+- If RFID cards/users are missing, run `python scripts/seed_ic_cards.py --dry-run` first, then `python scripts/seed_ic_cards.py` to create the UID bindings. For new users needing web access, prefer the administrator form in EcoView, which sets a temporary password and forces its change at first login.
 
 Notes:
  - This is a minimal guide. Adjust user/paths/ports for your setup. Secure secrets using a secrets manager if possible.
-
