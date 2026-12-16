@@ -2,7 +2,6 @@
 #include <MFRC522.h>
 #include <ESP8266WiFi.h>
 #include <ESP8266HTTPClient.h>
-#include <WiFiClientSecure.h>
 
 // ======================
 // CONFIGURAÇÕES DE REDE
@@ -10,14 +9,9 @@
 const char* WIFI_SSID = "SUA_REDE_WIFI";
 const char* WIFI_PASSWORD = "SUA_SENHA_WIFI";
 
-// Endpoint do Django (EcoView)
-// IMPORTANTE: ajuste o protocolo conforme seu proxy.
-// Se o nginx estiver em TLS, use https://... (como abaixo).
-// Se estiver sem SSL, troque para http://... e use WiFiClient normal.
-const char* ECOVIEW_API_URL = "https://10.5.1.100/api/ponto/";
-
-// Opcional: Google Script (deixe "" se não quiser enviar para a planilha)
-const char* GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxb43LXybJYLuo2Fw8ZmjzBh0GhgHLwwZ2T9sCTTLs1Z_wF30op_9UMEMwB_7fklK5B/exec";
+// Nginx deste deploy atende HTTP na porta 80. Atualize domínio e chave em conjunto com .env.
+const char* ECOVIEW_API_URL = "http://ecotecview.duckdns.org/api/ponto/";
+const char* ECOVIEW_API_KEY = "replace-with-a-long-random-shared-key";
 
 // ======================
 // PINAGEM RFID + BUZZER
@@ -30,7 +24,6 @@ const char* GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxb43LX
 
 MFRC522 mfrc522(SS_PIN, RST_PIN);
 WiFiClient wifiClient;
-WiFiClientSecure secureClient;
 
 // Evita múltiplas leituras seguidas do mesmo cartão
 unsigned long lastReadAt = 0;
@@ -60,55 +53,18 @@ bool enviarUIDParaServidor(const String& uid) {
   }
 
   HTTPClient http;
-  secureClient.setInsecure();
-
-  if (!http.begin(secureClient, ECOVIEW_API_URL)) {
-    Serial.println("[ERRO] Falha ao iniciar HTTPS client para o servidor Django.");
+  if (!http.begin(wifiClient, ECOVIEW_API_URL)) {
+    Serial.println("[ERRO] Falha ao iniciar HTTP client para o servidor Django.");
     return false;
   }
 
   http.addHeader("Content-Type", "text/plain");
+  http.addHeader("X-API-KEY", ECOVIEW_API_KEY);
   int httpCode = http.POST(uid);
   String response = http.getString();
 
   Serial.printf("[HTTP] Código: %d\n", httpCode);
   Serial.printf("[HTTP] Resposta: %s\n", response.c_str());
-
-  if (httpCode == -1) {
-    Serial.println("[DICA] Verifique se a URL está em HTTPS e se o nginx está ouvindo na porta correta.");
-  }
-
-  http.end();
-  return httpCode > 0 && httpCode < 400;
-}
-
-bool enviarUIDParaGoogleScript(const String& uid) {
-  if (String(GOOGLE_SCRIPT_URL).length() == 0) {
-    return true;
-  }
-
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("[ERRO] Wi-Fi desconectado.");
-    return false;
-  }
-
-  WiFiClientSecure secureClient;
-  secureClient.setInsecure();
-
-  HTTPClient http;
-  String fullUrl = String(GOOGLE_SCRIPT_URL) + "?uid=" + uid;
-
-  if (!http.begin(secureClient, fullUrl)) {
-    Serial.println("[ERRO] Falha ao iniciar HTTPS com Google Script.");
-    return false;
-  }
-
-  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-  int httpCode = http.GET();
-  String response = http.getString();
-
-  Serial.printf("[GOOGLE] Código: %d\n", httpCode);
-  Serial.printf("[GOOGLE] Resposta: %s\n", response.c_str());
 
   http.end();
   return httpCode > 0 && httpCode < 400;
@@ -170,7 +126,6 @@ void loop() {
   emitirBip();
 
   bool okServidor = enviarUIDParaServidor(uid);
-  bool okGoogle = enviarUIDParaGoogleScript(uid);
 
   if (okServidor) {
     Serial.println("[OK] Ponto enviado ao servidor com sucesso.");
@@ -178,13 +133,7 @@ void loop() {
     Serial.println("[ERRO] Falha ao enviar ponto ao servidor.");
   }
 
-  if (okGoogle) {
-    Serial.println("[OK] UID enviado ao Google Script.");
-  } else {
-    Serial.println("[ERRO] Falha ao enviar UID ao Google Script.");
-  }
-
-  if (okServidor || okGoogle) {
+  if (okServidor) {
     lastReadAt = now;
   }
 

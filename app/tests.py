@@ -1,11 +1,14 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from django.contrib.auth.models import Group, User
-from django.test import TestCase, Client
+from django.test import TestCase, Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from .models import BriseSensorReading, CartaoRFID, PerfilUsuario, RegistroPonto
+from .models import (
+    BriseSensorReading, CalendarioRegra, CartaoRFID,
+    GradeHorario, PerfilUsuario, RegistroPonto,
+)
 
 class TestReceiveSensorData(TestCase):
     def setUp(self):
@@ -39,6 +42,7 @@ class TestReceiveSensorData(TestCase):
         self.assertEqual(r.device_id, 'test_esp')
         self.assertAlmostEqual(r.ds18b20_1, 24.1)
         self.assertAlmostEqual(r.dht11_1_hum, 55.1)
+@override_settings(PONTO_API_KEY='test-api-key')
 class TestPointWorkflow(TestCase):
     def setUp(self):
         self.client = Client()
@@ -78,15 +82,89 @@ class TestPointWorkflow(TestCase):
         )
 
     def test_registrar_ponto_alterna_entrada_saida(self):
-        response1 = self.client.post(self.receive_url, data='ABC123', content_type='text/plain')
+        response1 = self.client.post(self.receive_url, data='ABC123', content_type='text/plain', HTTP_X_API_KEY='test-api-key')
         self.assertEqual(response1.status_code, 200)
         self.assertEqual(RegistroPonto.objects.count(), 1)
         self.assertEqual(RegistroPonto.objects.first().tipo_movimento, RegistroPonto.ENTRADA)
 
-        response2 = self.client.post(self.receive_url, data='ABC123', content_type='text/plain')
+        response2 = self.client.post(self.receive_url, data='ABC123', content_type='text/plain', HTTP_X_API_KEY='test-api-key')
         self.assertEqual(response2.status_code, 200)
         self.assertEqual(RegistroPonto.objects.count(), 2)
         self.assertEqual(RegistroPonto.objects.order_by('-timestamp').first().tipo_movimento, RegistroPonto.SAIDA)
+
+    def test_api_ping_and_rejects_bad_key(self):
+        self.assertEqual(self.client.get(self.receive_url, {'ping': '1'}).status_code, 200)
+        response = self.client.post(self.receive_url, data='ABC123', content_type='text/plain', HTTP_X_API_KEY='wrong')
+        self.assertEqual(response.status_code, 401)
+
+    def test_open_entry_from_previous_day_is_auto_closed_before_new_entry(self):
+        yesterday = timezone.now() - timedelta(days=1)
+        RegistroPonto.objects.create(
+            cartao=self.ic_card, usuario=self.ic_user, tipo_movimento=RegistroPonto.ENTRADA,
+            timestamp=yesterday, data_ponto=timezone.localtime(yesterday).date(),
+            hora_ponto=timezone.localtime(yesterday).time(),
+        )
+        response = self.client.post(self.receive_url, data='ABC123', content_type='text/plain', HTTP_X_API_KEY='test-api-key')
+        self.assertEqual(response.status_code, 200)
+        registros = list(RegistroPonto.objects.order_by('pk'))
+        self.assertEqual(len(registros), 3)
+        self.assertEqual(registros[1].tipo_movimento, RegistroPonto.SAIDA)
+        self.assertTrue(registros[1].saida_automatica)
+        self.assertEqual(registros[1].tempo_permanencia_segundos, 0)
+        self.assertEqual(registros[2].tipo_movimento, RegistroPonto.ENTRADA)
+
+    def test_week_starts_sunday(self):
+        from .services.ponto_service import inicio_semana
+        self.assertEqual(inicio_semana(timezone.localdate()), timezone.localdate() - timedelta(days=(timezone.localdate().weekday() + 1) % 7))
+
+    def test_adjusted_meta_respects_start_date_and_holiday(self):
+        from .services.ponto_service import calcular_meta_ajustada
+        sunday = datetime(2025, 3, 2).date()
+        profile = PerfilUsuario.objects.get(user=self.ic_user)
+        profile.data_inicio = sunday + timedelta(days=1)
+        profile.save(update_fields=['data_inicio'])
+        CalendarioRegra.objects.create(
+            nome='Feriado', tipo=CalendarioRegra.FERIADO,
+            data_inicio=sunday + timedelta(days=2),
+        )
+        self.assertEqual(calcular_meta_ajustada(self.ic_user, sunday), 16 * 3600)
+
+    def test_grade_adherence_uses_actual_schedule_intersection(self):
+        from .services.ponto_service import calcular_aderencia_grade
+        sunday = datetime(2025, 3, 2).date()
+        GradeHorario.objects.create(
+            usuario=self.ic_user, dia_semana=1,
+            hora_inicio=datetime.strptime('09:00', '%H:%M').time(),
+            hora_fim=datetime.strptime('11:00', '%H:%M').time(),
+        )
+        for kind, hour in ((RegistroPonto.ENTRADA, 9), (RegistroPonto.SAIDA, 10)):
+            instant = timezone.make_aware(datetime(2025, 3, 3, hour, 0))
+            RegistroPonto.objects.create(
+                cartao=self.ic_card, usuario=self.ic_user, tipo_movimento=kind,
+                timestamp=instant, data_ponto=instant.date(), hora_ponto=instant.time(),
+            )
+        result = calcular_aderencia_grade(self.ic_user, sunday)
+        self.assertEqual(result['percentual'], 50)
+
+    def test_weekly_close_is_idempotent_and_immutable(self):
+        from django.core.exceptions import ValidationError
+        from .services.ponto_service import fechar_semana
+        sunday = datetime(2025, 3, 2).date()
+        for kind, hour in ((RegistroPonto.ENTRADA, 9), (RegistroPonto.SAIDA, 10)):
+            instant = timezone.make_aware(datetime(2025, 3, 3, hour, 0))
+            RegistroPonto.objects.create(
+                cartao=self.ic_card, usuario=self.ic_user, tipo_movimento=kind,
+                timestamp=instant, data_ponto=instant.date(), hora_ponto=instant.time(),
+            )
+        fechamento, created = fechar_semana(self.ic_user, sunday)
+        same, created_again = fechar_semana(self.ic_user, sunday)
+        self.assertTrue(created)
+        self.assertFalse(created_again)
+        self.assertEqual(fechamento.pk, same.pk)
+        self.assertEqual(fechamento.trabalhado_segundos, 3600)
+        fechamento.saldo_segundos += 1
+        with self.assertRaises(ValidationError):
+            fechamento.save()
 
     def test_ic_only_sees_own_records_in_dashboard(self):
         self._create_manual_record(self.ic_user, self.ic_card, RegistroPonto.ENTRADA, minutes_offset=-90)

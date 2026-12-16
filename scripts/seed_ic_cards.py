@@ -35,14 +35,17 @@ class Aluno:
     last_name: str
     username: str
     uid: str
+    meta_semanal_horas: int = 20
 
 
 ALUNOS = [
     Aluno("Luize", "Baldoni", "luize", "0417796A2F6481"),
     Aluno("Gabrielle", "Barcellos", "gabrielle", "047D4B6A2F6480"),
     Aluno("Lyncoln", "Jurich", "lyncoln", "0485EB622F6480"),
-    Aluno("Eduarda", "Schossler", "eduarda", "04C6676A2F6480"),
+    Aluno("Eduarda", "Schossler", "eduarda", "0417796A2F6481", 10),
     Aluno("Amanda", "Belitz", "amanda", "0472EA622F6480"),
+    Aluno("Fabiana", "Pimentel", "fabiana", "97F3965F"),
+    Aluno("Agatha", "Duarte", "agatha", "E7CB925F", 16),
 ]
 
 
@@ -78,10 +81,14 @@ def ensure_user(aluno: Aluno, password: str, dry_run: bool = False) -> User:
     return user
 
 
-def ensure_role(user: User, dry_run: bool = False) -> None:
+def ensure_role(user: User, meta_semanal_segundos: int, dry_run: bool = False) -> None:
     if dry_run:
         return
-    PerfilUsuario.objects.get_or_create(user=user, defaults={"role": PerfilUsuario.ROLE_IC})
+    perfil, _ = PerfilUsuario.objects.get_or_create(user=user, defaults={"role": PerfilUsuario.ROLE_IC})
+    meta = meta_semanal_segundos
+    if perfil.meta_semanal_segundos != meta:
+        perfil.meta_semanal_segundos = meta
+        perfil.save(update_fields=["meta_semanal_segundos", "atualizado_em"])
 
 
 def ensure_card(user: User, uid: str, dry_run: bool = False) -> CartaoRFID:
@@ -103,14 +110,16 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Mostra o que seria criado sem salvar no banco")
     args = parser.parse_args()
 
-    grupo_ic, _ = Group.objects.get_or_create(name="ic")
+    grupo_ic = Group.objects.filter(name="ic").first()
+    if not grupo_ic and not args.dry_run:
+        grupo_ic, _ = Group.objects.get_or_create(name="ic")
 
     print("== Cadastro de alunos/UID ==")
     for aluno in ALUNOS:
         user = ensure_user(aluno, args.password, dry_run=args.dry_run)
-        if not args.dry_run:
+        if not args.dry_run and grupo_ic:
             user.groups.add(grupo_ic)
-        ensure_role(user, dry_run=args.dry_run)
+        ensure_role(user, aluno.meta_semanal_horas * 3600, dry_run=args.dry_run)
         ensure_card(user, aluno.uid, dry_run=args.dry_run)
         print(f"- {aluno.first_name} {aluno.last_name} -> {aluno.uid} ({aluno.username})")
 

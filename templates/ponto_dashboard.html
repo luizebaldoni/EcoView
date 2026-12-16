@@ -5,7 +5,15 @@
 
 {% block content %}
 <div class="container-fluid px-0">
-    <div class="card border-0 shadow-sm rounded-4 p-4 bg-white mb-4">
+    <div class="mb-3 d-flex flex-wrap gap-2" role="tablist" aria-label="Seções do ponto">
+        <button class="btn btn-success ponto-tab" type="button" data-tab="resumo">Resumo Semanal &amp; Gráficos</button>
+        <button class="btn btn-outline-success ponto-tab" type="button" data-tab="registros">Registros</button>
+        <button class="btn btn-outline-success ponto-tab" type="button" data-tab="banco">Banco de Horas</button>
+        <button class="btn btn-outline-success ponto-tab" type="button" data-tab="historico">Histórico Semanal</button>
+        {% if is_admin_like %}<button class="btn btn-outline-success ponto-tab" type="button" data-tab="gestao">Gestão</button>{% endif %}
+    </div>
+
+    <div class="card border-0 shadow-sm rounded-4 p-4 bg-white mb-4" data-tab-panel="registros">
         <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-3">
             <div>
                 <h4 class="fw-bold mb-1" style="color: #03a75a;">{{ request.user.get_full_name|default:request.user.username }}</h4>
@@ -28,8 +36,8 @@
         <form method="get" class="row g-3 align-items-end">
             {% if is_admin_like %}
                 <div class="col-md-3">
-                    <label class="form-label small text-secondary">Aluno IC</label>
-                    <select name="aluno" class="form-select">
+                    <label for="filtro-aluno" class="form-label small text-secondary">Aluno IC</label>
+                    <select id="filtro-aluno" name="aluno" class="form-select">
                         <option value="">Todos os alunos</option>
                         {% for aluno in usuarios_ic %}
                             <option value="{{ aluno.id }}" {% if filtros.aluno|stringformat:"s" == aluno.id|stringformat:"s" %}selected{% endif %}>
@@ -40,20 +48,20 @@
                 </div>
             {% endif %}
             <div class="col-md-2">
-                <label class="form-label small text-secondary">Data</label>
-                <input type="date" name="data" value="{{ filtros.data }}" class="form-control">
+                <label for="filtro-data" class="form-label small text-secondary">Data</label>
+                <input id="filtro-data" type="date" name="data" value="{{ filtros.data }}" class="form-control">
             </div>
             <div class="col-md-2">
-                <label class="form-label small text-secondary">Início</label>
-                <input type="date" name="inicio" value="{{ filtros.inicio }}" class="form-control">
+                <label for="filtro-inicio" class="form-label small text-secondary">Início</label>
+                <input id="filtro-inicio" type="date" name="inicio" value="{{ filtros.inicio }}" class="form-control">
             </div>
             <div class="col-md-2">
-                <label class="form-label small text-secondary">Fim</label>
-                <input type="date" name="fim" value="{{ filtros.fim }}" class="form-control">
+                <label for="filtro-fim" class="form-label small text-secondary">Fim</label>
+                <input id="filtro-fim" type="date" name="fim" value="{{ filtros.fim }}" class="form-control">
             </div>
             <div class="col-md-2">
-                <label class="form-label small text-secondary">Intervalo</label>
-                <select name="periodo" class="form-select">
+                <label for="filtro-periodo" class="form-label small text-secondary">Intervalo</label>
+                <select id="filtro-periodo" name="periodo" class="form-select">
                     <option value="">Nenhum</option>
                     <option value="semana" {% if filtros.periodo == 'semana' %}selected{% endif %}>Semanal</option>
                     <option value="mes" {% if filtros.periodo == 'mes' %}selected{% endif %}>Mensal</option>
@@ -68,7 +76,7 @@
         </form>
     </div>
 
-    <div class="row g-4 mb-4">
+    <div class="row g-4 mb-4" data-tab-panel="resumo">
         <div class="col-md-4">
             <div class="card border-0 shadow-sm rounded-4 p-4 bg-white">
                 <span class="text-muted small">Horas acumuladas na semana</span>
@@ -97,7 +105,7 @@
         </div>
     </div>
 
-    <div class="card border-0 shadow-sm rounded-4 p-4 bg-white mb-4">
+    <div class="card border-0 shadow-sm rounded-4 p-4 bg-white mb-4" data-tab-panel="resumo">
         <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
             <h5 class="fw-bold mb-0 text-secondary">Horas semanais por aluno</h5>
             <span class="badge bg-light text-dark">HH:MM e decimal</span>
@@ -131,7 +139,7 @@
         </div>
     </div>
 
-    <div class="card border-0 shadow-sm rounded-4 p-4 bg-white">
+    <div class="card border-0 shadow-sm rounded-4 p-4 bg-white" data-tab-panel="registros">
         <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
             <h5 class="fw-bold mb-0 text-secondary">Registros de ponto</h5>
             <span class="badge bg-light text-dark">{{ page_obj.paginator.count }} registros</span>
@@ -196,6 +204,97 @@
             </nav>
         {% endif %}
     </div>
+
+    <div class="card border-0 shadow-sm rounded-4 p-4 bg-white mb-4" data-tab-panel="resumo">
+        <h5 class="fw-bold text-secondary">Progresso da semana</h5>
+        <canvas id="progresso-semanal" height="100" aria-label="Horas trabalhadas por dia"></canvas>
+    </div>
+
+    <div class="row g-4 mb-4" data-tab-panel="banco">
+        <div class="col-12"><div class="card border-0 shadow-sm rounded-4 p-4 bg-white">
+            <span class="text-muted small">Saldo acumulado no Banco de Horas</span><h2 class="fw-bold">{{ bank_balance_hhmm }}</h2>
+        </div></div>
+        <div class="col-md-4"><div class="card border-0 shadow-sm rounded-4 p-4 h-100">
+            <span class="text-muted small">Horas trabalhadas nesta semana</span><h3>{{ weekly_total_hhmm }}</h3>
+        </div></div>
+        <div class="col-md-4"><div class="card border-0 shadow-sm rounded-4 p-4 h-100">
+            <span class="text-muted small">Meta ajustada</span><h3>{{ weekly_meta_hhmm }}</h3>
+        </div></div>
+        <div class="col-md-4"><div class="card border-0 shadow-sm rounded-4 p-4 h-100">
+            <span class="text-muted small">Saldo semanal</span><h3>{{ weekly_balance_hhmm }}</h3>
+            <span class="text-muted small">Aderência à grade: {{ grade_adherence.percentual }}%</span>
+        </div></div>
+    </div>
+
+    <div class="card border-0 shadow-sm rounded-4 p-4 bg-white mb-4" data-tab-panel="historico">
+        <h5 class="fw-bold text-secondary mb-3">Fechamentos semanais imutáveis</h5>
+        <div class="table-responsive"><table class="table table-hover align-middle">
+            <thead class="table-light"><tr><th>Semana</th><th>Trabalhado</th><th>Meta</th><th>Saldo</th></tr></thead>
+            <tbody>{% for fechamento in historico_semanal %}
+                <tr><td>{{ fechamento.semana_inicio|date:"d/m/Y" }}–{{ fechamento.semana_fim|date:"d/m/Y" }}</td>
+                    <td>{{ fechamento.trabalhado_segundos }} s</td><td>{{ fechamento.meta_segundos }} s</td><td>{{ fechamento.saldo_segundos }} s</td></tr>
+            {% empty %}<tr><td colspan="4" class="text-muted text-center">Ainda não há semanas fechadas.</td></tr>{% endfor %}</tbody>
+        </table></div>
+    </div>
+
+    {% if is_admin_like %}
+    <div data-tab-panel="gestao" class="card border-0 shadow-sm rounded-4 p-4 bg-white mb-4">
+        <h5 class="fw-bold text-secondary">Gestão de ponto</h5>
+        {% if management_error %}<div class="alert alert-danger">{{ management_error }}</div>{% endif %}
+        <div class="row g-3 mb-4">
+            <div class="col-lg-4"><form method="post" class="border rounded p-3">
+                {% csrf_token %}<input type="hidden" name="form_type" value="calendario">
+                <h6>Nova regra de calendário</h6>{{ management_forms.calendario.as_p }}
+                <button class="btn btn-success btn-sm" type="submit">Salvar regra</button>
+            </form></div>
+            <div class="col-lg-4"><form method="post" class="border rounded p-3">
+                {% csrf_token %}<input type="hidden" name="form_type" value="grade">
+                <h6>Nova grade horária</h6>{{ management_forms.grade.as_p }}
+                <button class="btn btn-success btn-sm" type="submit">Salvar grade</button>
+            </form></div>
+            <div class="col-lg-4"><form method="post" class="border rounded p-3">
+                {% csrf_token %}<input type="hidden" name="form_type" value="justificativa">
+                <h6>Nova justificativa</h6>{{ management_forms.justificativa.as_p }}
+                <button class="btn btn-success btn-sm" type="submit">Salvar justificativa</button>
+            </form></div>
+        </div>
+        <h6>Grades cadastradas ({{ gestao_grades|length }})</h6>
+        <ul>{% for grade in gestao_grades %}<li>{{ grade.usuario }} — dia {{ grade.dia_semana }}: {{ grade.hora_inicio }}–{{ grade.hora_fim }}</li>{% empty %}<li>Nenhuma grade cadastrada.</li>{% endfor %}</ul>
+        <h6>Regras recentes de calendário</h6>
+        <ul>{% for regra in gestao_calendario %}<li>{{ regra.nome }} — {{ regra.data_inicio }} ({{ regra.get_tipo_display }})</li>{% empty %}<li>Nenhuma regra cadastrada.</li>{% endfor %}</ul>
+        <h6>Justificativas recentes</h6>
+        <ul>{% for justificativa in gestao_justificativas %}<li>{{ justificativa.usuario }} — {{ justificativa.data_inicio }} a {{ justificativa.data_fim }}</li>{% empty %}<li>Nenhuma justificativa cadastrada.</li>{% endfor %}</ul>
+    </div>
+    {% endif %}
 </div>
+{{ chart_labels|json_script:"ponto-chart-labels" }}
+{{ chart_values|json_script:"ponto-chart-values" }}
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script>
+(() => {
+    const buttons = document.querySelectorAll('.ponto-tab');
+    const panels = document.querySelectorAll('[data-tab-panel]');
+    function activate(tab) {
+        buttons.forEach(button => {
+            const active = button.dataset.tab === tab;
+            button.classList.toggle('btn-success', active);
+            button.classList.toggle('btn-outline-success', !active);
+            button.setAttribute('aria-selected', String(active));
+        });
+        panels.forEach(panel => panel.hidden = panel.dataset.tabPanel !== tab);
+        localStorage.setItem('ecoview-ponto-tab', tab);
+    }
+    buttons.forEach(button => button.addEventListener('click', () => activate(button.dataset.tab)));
+    const saved = localStorage.getItem('ecoview-ponto-tab');
+    activate([...buttons].some(button => button.dataset.tab === saved) ? saved : 'resumo');
+    const canvas = document.getElementById('progresso-semanal');
+    if (canvas && window.Chart) {
+        new Chart(canvas, {type: 'bar', data: {
+            labels: JSON.parse(document.getElementById('ponto-chart-labels').textContent),
+            datasets: [{label: 'Horas trabalhadas', data: JSON.parse(document.getElementById('ponto-chart-values').textContent), backgroundColor: '#03a75a'}]
+        }, options: {responsive: true, scales: {y: {beginAtZero: true}}}});
+    }
+})();
+</script>
 {% endblock %}
 

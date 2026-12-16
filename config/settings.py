@@ -4,11 +4,21 @@ from urllib.parse import urlparse
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# Carrega um .env simples para desenvolvimento; variáveis do processo têm precedência.
+_env_file = BASE_DIR / '.env'
+if _env_file.exists():
+    for _line in _env_file.read_text(encoding='utf-8').splitlines():
+        _line = _line.strip()
+        if _line and not _line.startswith('#') and '=' in _line:
+            _key, _value = _line.split('=', 1)
+            os.environ.setdefault(_key.strip(), _value.strip().strip('"\' '))
+
 # SECRET_KEY should come from environment in production
 SECRET_KEY = os.getenv('DJANGO_SECRET_KEY', 'django-insecure-tw9o&ao7_0y!(@nkok_7$pd0ye2oq%rnr58&$m8ay$ly5&r2gs')
 
 # DEBUG controlled by env var (default True for local dev)
 DEBUG = os.getenv('DJANGO_DEBUG', 'True').lower() in ('1', 'true', 'yes')
+PONTO_API_KEY = os.getenv('PONTO_API_KEY', '')
 
 # ALLOWED_HOSTS can be provided via comma-separated env var; sensible defaults kept for development
 _default_hosts = ['127.0.0.1', 'localhost']
@@ -154,8 +164,8 @@ try:
     Path(LOG_DIR).mkdir(parents=True, exist_ok=True)
 except Exception:
     pass
-CSRF_COOKIE_SECURE = True
-SESSION_COOKIE_SECURE = True
+CSRF_COOKIE_SECURE = not DEBUG
+SESSION_COOKIE_SECURE = not DEBUG
 SECURE_BROWSER_XSS_FILTER = True
 SECURE_CONTENT_TYPE_NOSNIFF = True
 LOGGING = {

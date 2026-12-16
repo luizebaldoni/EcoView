@@ -2,6 +2,7 @@ import calendar
 import csv
 import json
 import logging
+import hmac
 import sys
 import traceback
 from collections import defaultdict
@@ -16,7 +17,7 @@ from django.contrib.auth.models import User, Group
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.core.validators import validate_email
-from django.db.models import Avg, Max, Min
+from django.db.models import Avg, Max, Min, Q, Sum
 from django.db import transaction
 from django.db.utils import ConnectionDoesNotExist
 from django.http import HttpResponse, JsonResponse
@@ -30,6 +31,13 @@ from django.views.decorators.csrf import csrf_exempt
 from config import settings
 from django.conf import settings as django_settings
 from .models import *
+from .services.ponto_service import (
+  calcular_aderencia_grade,
+  calcular_meta_ajustada,
+  fechar_semana,
+  inicio_semana,
+  registrar_batida,
+)
 
 
 IC_GROUPS = {'ic'}
@@ -89,6 +97,11 @@ def _format_seconds(total_seconds):
   return f'{hours:02d}:{minutes:02d}'
 
 
+def _week_range(base):
+  inicio = inicio_semana(base)
+  return inicio, inicio + timedelta(days=6)
+
+
 def _build_point_filters(request, queryset, allow_admin_filters=False):
   data_exata = parse_date(request.GET.get('data') or '')
   inicio = parse_date(request.GET.get('inicio') or '')
@@ -96,15 +109,11 @@ def _build_point_filters(request, queryset, allow_admin_filters=False):
   periodo = (request.GET.get('periodo') or '').lower()
   aluno_id = request.GET.get('aluno') if allow_admin_filters else None
 
-  if data_exata:
-    queryset = queryset.filter(data_ponto=data_exata)
-
   if inicio and fim:
     queryset = queryset.filter(data_ponto__range=(inicio, fim))
   elif periodo in {'semana', 'semanal'}:
     base = data_exata or timezone.localdate()
-    inicio_semana = base - timedelta(days=base.weekday())
-    fim_semana = inicio_semana + timedelta(days=6)
+    inicio_semana, fim_semana = _week_range(base)
     queryset = queryset.filter(data_ponto__range=(inicio_semana, fim_semana))
   elif periodo in {'mes', 'mensal'}:
     base = data_exata or timezone.localdate()
@@ -112,6 +121,8 @@ def _build_point_filters(request, queryset, allow_admin_filters=False):
     ultimo_dia = calendar.monthrange(base.year, base.month)[1]
     fim_mes = base.replace(day=ultimo_dia)
     queryset = queryset.filter(data_ponto__range=(inicio_mes, fim_mes))
+  elif data_exata:
+    queryset = queryset.filter(data_ponto=data_exata)
 
   if aluno_id:
     queryset = queryset.filter(usuario_id=aluno_id)
@@ -161,7 +172,54 @@ def _point_queryset_for_user(request):
 
 
 def _admin_users_queryset():
-  return User.objects.filter(groups__name='ic').distinct().order_by('first_name', 'username')
+  return User.objects.filter(
+    Q(groups__name='ic') | Q(perfil__role=PerfilUsuario.ROLE_IC) | Q(cartaorfid__isnull=False)
+  ).distinct().order_by('first_name', 'username')
+
+
+class CalendarioRegraForm(forms.ModelForm):
+  class Meta:
+    model = CalendarioRegra
+    fields = ['nome', 'tipo', 'data_inicio', 'data_fim', 'observacao']
+    widgets = {field: forms.DateInput(attrs={'type': 'date', 'class': 'form-control'}) for field in ('data_inicio', 'data_fim')}
+
+  def __init__(self, *args, **kwargs):
+    super().__init__(*args, **kwargs)
+    for field in self.fields.values():
+      field.widget.attrs['class'] = 'form-control'
+
+
+class GradeHorarioForm(forms.ModelForm):
+  class Meta:
+    model = GradeHorario
+    fields = ['usuario', 'dia_semana', 'hora_inicio', 'hora_fim', 'ativo']
+    widgets = {
+      'dia_semana': forms.Select(choices=[(0, 'Domingo'), (1, 'Segunda'), (2, 'Terça'), (3, 'Quarta'), (4, 'Quinta'), (5, 'Sexta'), (6, 'Sábado')]),
+      'hora_inicio': forms.TimeInput(attrs={'type': 'time'}),
+      'hora_fim': forms.TimeInput(attrs={'type': 'time'}),
+    }
+
+  def __init__(self, *args, **kwargs):
+    super().__init__(*args, **kwargs)
+    self.fields['usuario'].queryset = _admin_users_queryset()
+    for field in self.fields.values():
+      field.widget.attrs['class'] = 'form-select' if isinstance(field.widget, forms.Select) else 'form-control'
+
+
+class JustificativaForm(forms.ModelForm):
+  class Meta:
+    model = Justificativa
+    fields = ['usuario', 'data_inicio', 'data_fim', 'descricao', 'desconto_segundos', 'observacao']
+    widgets = {
+      'data_inicio': forms.DateInput(attrs={'type': 'date'}),
+      'data_fim': forms.DateInput(attrs={'type': 'date'}),
+    }
+
+  def __init__(self, *args, **kwargs):
+    super().__init__(*args, **kwargs)
+    self.fields['usuario'].queryset = _admin_users_queryset()
+    for field in self.fields.values():
+      field.widget.attrs['class'] = 'form-select' if isinstance(field.widget, forms.Select) else 'form-control'
 
 
 class HomeView(LoginRequiredMixin, TemplateView):
@@ -364,18 +422,58 @@ def ponto_dashboard(request):
   if not (user_is_ic(request.user) or user_is_admin_like(request.user)):
     return _permission_denied(request)
 
-  queryset = _build_point_filters(request, _point_queryset_for_user(request), allow_admin_filters=user_is_admin_like(request.user)).order_by('-timestamp')
+  form_classes = {
+    'calendario': CalendarioRegraForm,
+    'grade': GradeHorarioForm,
+    'justificativa': JustificativaForm,
+  }
+  management_forms = {name: form_class() for name, form_class in form_classes.items()} if user_is_admin_like(request.user) else {}
+  management_error = None
+  if request.method == 'POST':
+    if not user_is_admin_like(request.user):
+      return _permission_denied(request)
+    form_type = request.POST.get('form_type', '')
+    form_class = form_classes.get(form_type)
+    if form_class is None:
+      return JsonResponse({'status': 'error', 'message': 'Formulário de gestão inválido'}, status=400)
+    bound_form = form_class(request.POST)
+    management_forms[form_type] = bound_form
+    if bound_form.is_valid():
+      bound_form.save()
+      return redirect('ponto_dashboard')
+    management_error = 'Revise os campos destacados antes de salvar.'
+
+  point_queryset = _point_queryset_for_user(request)
+  if not any(request.GET.get(key) for key in ('data', 'inicio', 'fim', 'periodo')):
+    point_queryset = point_queryset.filter(data_ponto=timezone.localdate())
+  queryset = _build_point_filters(request, point_queryset, allow_admin_filters=user_is_admin_like(request.user)).order_by('-timestamp')
   paginator = Paginator(queryset, 25)
   page_obj = paginator.get_page(request.GET.get('page'))
-  registros = list(queryset.order_by('usuario__first_name', 'usuario__username', 'timestamp'))
-  totais_por_usuario = _aggregate_totals_by_user(registros)
   registro_mais_recente = queryset.first()
 
   hoje = timezone.localdate()
-  inicio_semana = hoje - timedelta(days=hoje.weekday())
-  fim_semana = inicio_semana + timedelta(days=6)
-  weekly_queryset = _point_queryset_for_user(request).filter(data_ponto__range=(inicio_semana, fim_semana))
+  semana_inicio, semana_fim = _week_range(hoje)
+  selected_user = request.user
+  if user_is_admin_like(request.user) and request.GET.get('aluno'):
+    selected_user = User.objects.filter(pk=request.GET.get('aluno')).first() or request.user
+  weekly_queryset = _point_queryset_for_user(request).filter(data_ponto__range=(semana_inicio, semana_fim))
+  if user_is_admin_like(request.user) and selected_user != request.user:
+    weekly_queryset = weekly_queryset.filter(usuario=selected_user)
   weekly_seconds = _calculate_worked_seconds(list(weekly_queryset.order_by('timestamp')))
+  totais_por_usuario = _aggregate_totals_by_user(list(weekly_queryset.order_by('usuario__first_name', 'usuario__username', 'timestamp')))
+  weekly_meta = calcular_meta_ajustada(selected_user, semana_inicio)
+  weekly_balance = weekly_seconds - weekly_meta
+  historical_balance = FechamentoSemanal.objects.filter(
+    usuario=selected_user, semana_inicio__lt=semana_inicio
+  ).aggregate(total=Sum('saldo_segundos'))['total'] or 0
+  bank_balance = historical_balance + weekly_balance
+  adherence = calcular_aderencia_grade(selected_user, semana_inicio)
+  history = FechamentoSemanal.objects.filter(usuario=selected_user).order_by('-semana_inicio')[:20]
+  weekly_records = list(weekly_queryset.order_by('timestamp'))
+  daily_groups = defaultdict(list)
+  for item in weekly_records:
+    daily_groups[item.data_ponto].append(item)
+  chart_days = [semana_inicio + timedelta(days=offset) for offset in range(7)]
 
   context = {
     'page_obj': page_obj,
@@ -383,12 +481,25 @@ def ponto_dashboard(request):
     'registro_mais_recente': registro_mais_recente,
     'weekly_total_hhmm': _format_seconds(weekly_seconds),
     'weekly_total_decimal': round(weekly_seconds / 3600, 2),
+    'weekly_meta_hhmm': _format_seconds(weekly_meta),
+    'weekly_balance_seconds': weekly_balance,
+    'weekly_balance_hhmm': ('-' if weekly_balance < 0 else '') + _format_seconds(abs(weekly_balance)),
+    'bank_balance_hhmm': ('-' if bank_balance < 0 else '') + _format_seconds(abs(bank_balance)),
+    'grade_adherence': adherence,
+    'historico_semanal': history,
+    'chart_labels': [day.strftime('%a %d/%m') for day in chart_days],
+    'chart_values': [_calculate_worked_seconds(daily_groups.get(day, [])) / 3600 for day in chart_days],
+    'gestao_grades': GradeHorario.objects.select_related('usuario').order_by('usuario__first_name', 'dia_semana') if user_is_admin_like(request.user) else [],
+    'gestao_calendario': CalendarioRegra.objects.order_by('-data_inicio')[:30] if user_is_admin_like(request.user) else [],
+    'gestao_justificativas': Justificativa.objects.select_related('usuario').order_by('-data_inicio')[:30] if user_is_admin_like(request.user) else [],
+    'management_forms': management_forms,
+    'management_error': management_error,
     'is_admin_like': user_is_admin_like(request.user),
     'is_ic_user': user_is_ic(request.user),
     'usuarios_ic': _admin_users_queryset() if user_is_admin_like(request.user) else [],
     'filtros': {
       'aluno': request.GET.get('aluno', ''),
-      'data': request.GET.get('data', ''),
+      'data': request.GET.get('data', hoje.isoformat() if not any(request.GET.get(key) for key in ('inicio', 'fim', 'periodo')) else ''),
       'inicio': request.GET.get('inicio', ''),
       'fim': request.GET.get('fim', ''),
       'periodo': request.GET.get('periodo', ''),
@@ -541,7 +652,14 @@ def ponto_view(request):
 @csrf_exempt
 def registrar_ponto_rfid(request):
     """API endpoint que o ESP8266 vai chamar ao aproximar o cartão"""
+    if request.method == 'GET' and request.GET.get('ping') == '1':
+        return JsonResponse({'status': 'ok', 'service': 'EcoView ponto'})
     if request.method == 'POST':
+        api_key = getattr(django_settings, 'PONTO_API_KEY', '')
+        if not api_key:
+            return JsonResponse({'status': 'error', 'message': 'API RFID não configurada'}, status=503)
+        if not hmac.compare_digest(request.headers.get('X-API-KEY', ''), api_key):
+            return JsonResponse({'status': 'error', 'message': 'API key inválida'}, status=401)
         raw_body = request.body.decode('utf-8').strip()
         try:
             payload = json.loads(raw_body) if raw_body.startswith('{') else {}
@@ -562,27 +680,11 @@ def registrar_ponto_rfid(request):
         if cartao is None:
             return JsonResponse({"status": "error", "message": "Cartão não cadastrado"}, status=404)
 
-        now = timezone.localtime(timezone.now())
-
-        with transaction.atomic():
-            ultimo_registro = (
-                RegistroPonto.objects.select_for_update()
-                .filter(cartao=cartao, data_ponto=now.date())
-                .order_by('-timestamp')
-                .first()
-            )
-            tipo_movimento = RegistroPonto.ENTRADA if not ultimo_registro or ultimo_registro.tipo_movimento == RegistroPonto.SAIDA else RegistroPonto.SAIDA
-
-            registro = RegistroPonto.objects.create(
-                cartao=cartao,
-                usuario=cartao.usuario,
-                nome_aluno=(cartao.usuario.get_full_name() if cartao.usuario else '') or (cartao.usuario.username if cartao.usuario else 'Aluno sem cadastro'),
-                uid_tag=cartao.uid,
-                tipo_movimento=tipo_movimento,
-                timestamp=now,
-                data_ponto=now.date(),
-                hora_ponto=now.time().replace(microsecond=0),
-            )
+        try:
+            registro = registrar_batida(cartao)
+        except Exception:
+            logging.getLogger(__name__).exception('Falha ao registrar batida RFID')
+            return JsonResponse({'status': 'error', 'message': 'Não foi possível registrar a batida'}, status=500)
 
         return JsonResponse({
             "status": "success",
@@ -696,16 +798,6 @@ def verifica_cartao(request):
         except Exception as e:
             return JsonResponse({"erro": str(e)}, status=400)
     return JsonResponse({"erro": "Método não permitido"}, status=405)
-
-
-def dashboard_project(request, project):
-    # Exemplo simples, ajuste conforme sua lógica
-    return render(request, 'dashboard.html', {'project': project})
-
-
-def data_table_project(request, project):
-    # Exemplo simples, ajuste conforme sua lógica
-    return render(request, 'data_table.html', {'project': project})
 
 
 class RegisterForm(forms.Form):

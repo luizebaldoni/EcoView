@@ -1,4 +1,6 @@
 ﻿from datetime import datetime
+
+from django.core.exceptions import ValidationError
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
@@ -43,6 +45,8 @@ class PerfilUsuario(models.Model):
     )
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='perfil')
     role = models.CharField(max_length=20, choices=ROLE_CHOICES, default=ROLE_IC)
+    meta_semanal_segundos = models.PositiveIntegerField(default=20 * 60 * 60, verbose_name='Meta semanal (segundos)')
+    data_inicio = models.DateField(null=True, blank=True, verbose_name='Data de início')
     ativo = models.BooleanField(default=True)
     criado_em = models.DateTimeField(auto_now_add=True)
     atualizado_em = models.DateTimeField(auto_now=True)
@@ -97,6 +101,9 @@ class RegistroPonto(models.Model):
     data_ponto = models.DateField(default=timezone.localdate, db_index=True)
     hora_ponto = models.TimeField(default=_current_local_time)
     observacao = models.TextField(blank=True)
+    tempo_permanencia_segundos = models.PositiveIntegerField(default=0)
+    acumulado_dia_segundos = models.PositiveIntegerField(default=0)
+    saida_automatica = models.BooleanField(default=False)
     def save(self, *args, **kwargs):
         if self.timestamp:
             local_ts = timezone.localtime(self.timestamp)
@@ -118,6 +125,78 @@ class RegistroPonto(models.Model):
         return f"{self.nome_aluno} - {self.tipo_movimento} em {self.timestamp}"
     class Meta:
         ordering = ['-timestamp']
+
+
+class CalendarioRegra(models.Model):
+    FERIADO = 'FERIADO'
+    MEIO_EXPEDIENTE = 'MEIO_EXPEDIENTE'
+    LIVRE = 'LIVRE'
+    TIPO_CHOICES = (
+        (FERIADO, 'Feriado'),
+        (MEIO_EXPEDIENTE, 'Meio expediente'),
+        (LIVRE, 'Período livre'),
+    )
+    nome = models.CharField(max_length=150)
+    tipo = models.CharField(max_length=20, choices=TIPO_CHOICES)
+    data_inicio = models.DateField(db_index=True)
+    data_fim = models.DateField(null=True, blank=True)
+    observacao = models.TextField(blank=True)
+
+    def __str__(self):
+        return f'{self.nome} ({self.data_inicio})'
+
+
+class GradeHorario(models.Model):
+    # Domingo=0, alinhado ao histórico semanal da planilha.
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='grade_horarios')
+    dia_semana = models.PositiveSmallIntegerField(help_text='0=domingo ... 6=sábado')
+    hora_inicio = models.TimeField()
+    hora_fim = models.TimeField()
+    ativo = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ['usuario_id', 'dia_semana', 'hora_inicio']
+        constraints = [models.CheckConstraint(condition=models.Q(dia_semana__lte=6), name='grade_dia_semana_0_6')]
+
+    def __str__(self):
+        return f'{self.usuario} - {self.dia_semana}: {self.hora_inicio}-{self.hora_fim}'
+
+
+class Justificativa(models.Model):
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='justificativas')
+    data_inicio = models.DateField(db_index=True)
+    data_fim = models.DateField()
+    descricao = models.CharField(max_length=200, blank=True)
+    desconto_segundos = models.PositiveIntegerField(default=0, help_text='Redução da meta semanal em segundos')
+    observacao = models.TextField(blank=True)
+
+    def __str__(self):
+        return f'{self.usuario} - {self.data_inicio} a {self.data_fim}'
+
+
+class FechamentoSemanal(models.Model):
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='fechamentos_semanais')
+    semana_inicio = models.DateField(help_text='Domingo')
+    semana_fim = models.DateField(help_text='Sábado')
+    trabalhado_segundos = models.PositiveIntegerField(default=0)
+    meta_segundos = models.PositiveIntegerField(default=0)
+    saldo_segundos = models.IntegerField(default=0)
+    criado_em = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-semana_inicio', 'usuario_id']
+        constraints = [models.UniqueConstraint(fields=['usuario', 'semana_inicio'], name='fechamento_usuario_semana_unico')]
+
+    def save(self, *args, **kwargs):
+        if self.pk and type(self).objects.filter(pk=self.pk).exists():
+            raise ValidationError('Fechamentos semanais são imutáveis.')
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError('Fechamentos semanais são imutáveis.')
+
+    def __str__(self):
+        return f'{self.usuario} - semana de {self.semana_inicio}'
 class BriseSensorReading(models.Model):
     """Sensor readings for Brise Vegetal monitoring (6 DS18B20, 2 DHT11 (temp+hum), 2 UV, 2 anemometers)"""
     timestamp = models.DateTimeField(default=timezone.now)

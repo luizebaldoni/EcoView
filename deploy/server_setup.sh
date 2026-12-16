@@ -17,8 +17,8 @@ DB_APP_PASS="CHANGE_ME_PASSWORD"
 DB_DEFAULT=ecoview_default
 DB_BRICE=ecoview_db
 DB_PAV=ecoview_pavimentos
-DOMAIN_OR_IP=10.5.1.100
-# ==========================================
+DOMAIN_OR_IP=ecotecview.duckdns.org
+PONTO_API_KEY=replace-with-a-long-random-shared-key
 
 if [ "$EUID" -ne 0 ]; then
   echo "Run as root (sudo)"
@@ -71,6 +71,7 @@ cat > $PROJECT_DIR/.env <<EOF
 DJANGO_SECRET_KEY='CHANGE_ME'
 DJANGO_DEBUG='False'
 DJANGO_ALLOWED_HOSTS='$DOMAIN_OR_IP'
+PONTO_API_KEY='$PONTO_API_KEY'
 DATABASE_URL='postgres://${DB_APP_USER}:${DB_APP_PASS}@localhost:5432/${DB_DEFAULT}'
 DATABASE_URL_BRISE='postgres://${DB_APP_USER}:${DB_APP_PASS}@localhost:5432/${DB_BRICE}'
 DATABASE_URL_PAVIMENTOS='postgres://${DB_APP_USER}:${DB_APP_PASS}@localhost:5432/${DB_PAV}'

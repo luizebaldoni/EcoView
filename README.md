@@ -94,6 +94,10 @@ UID cadastrados no script:
 | `0485EB622F6480` | Lyncoln Jurich |
 | `04C6676A2F6480` | Eduarda Schossler |
 | `0472EA622F6480` | Amanda Belitz |
+| `97F3965F` | Fabiana Pimentel |
+| `E7CB925F` | Agatha Duarte |
+
+As metas semanais do cadastro são 10 horas para Eduarda, 16 horas para Agatha e 20 horas para os demais alunos listados.
 
 ### Se o servidor disser que o usuário não faz parte de nenhum grupo autorizado
 
@@ -121,18 +125,33 @@ O script:
 O firmware em `hardwares/esp8266_rfid_ponto.ino`:
 - lê o UID com o MFRC522
 - emite bip com lógica invertida no buzzer
-- envia o UID via `POST` em `text/plain` para o endpoint do Django
-- opcionalmente também chama o Google Script via HTTPS
+- envia o UID via `POST` em `text/plain` para `/api/ponto/` com o cabeçalho `X-API-KEY`
+- não chama mais o Google Apps Script
 
-Se quiser desativar o envio para a planilha, deixe `GOOGLE_SCRIPT_URL` como string vazia (`""`).
+Configure a mesma chave `PONTO_API_KEY` no `.env` do Django e em `ECOVIEW_API_KEY` no firmware antes de gravá-lo. O exemplo de deploy usa o domínio `ecotecview.duckdns.org` e HTTP na porta 80; substitua-o caso o servidor real use outro host. Para tráfego fora de uma rede confiável, configure TLS no Nginx antes de transmitir a chave.
 
 Se o ESP8266 retornar `Código: -1` no envio ao Django, normalmente é porque a URL do backend está errada ou o servidor não está acessível na rede local.
 Garanta que:
-- `ECOVIEW_API_URL` aponte para o IP real do servidor Django e use o protocolo correto:
+- `ECOVIEW_API_URL` aponte para o domínio/IP real do servidor Django e use o protocolo correto:
   - `https://...` se o nginx estiver com TLS/SSL
   - `http://...` se estiver sem SSL
 - o Django/Gunicorn esteja escutando na rede (`0.0.0.0` ou via nginx)
 - o IP do servidor esteja liberado em `ALLOWED_HOSTS` quando `DEBUG = False`
+
+O endpoint oferece `GET /api/ponto/?ping=1` como healthcheck. Em desenvolvimento, os cookies seguros são desativados quando `DEBUG=True`; em produção permanecem habilitados.
+
+### Migração da planilha e banco de horas
+
+Após aplicar as migrations (`python manage.py migrate`), exporte os CSVs da planilha para uma pasta e execute:
+
+```bash
+python manage.py importar_planilha_ponto --dir caminho/para/csvs --dry-run
+python manage.py importar_planilha_ponto --dir caminho/para/csvs
+python manage.py fechar_entradas_pos_20h
+python manage.py fechar_semanas_ponto
+```
+
+O importador é idempotente e informa divergências em relação ao `RFID_Banco_de_Horas.csv`; **não desligue o Apps Script até confirmar que o relatório não aponta divergências**. O fechamento semanal usa domingo a sábado e grava snapshots imutáveis.
 
 Exemplo de requisição ESP8266:
 ```cpp
