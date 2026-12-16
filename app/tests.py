@@ -1,9 +1,14 @@
-from datetime import datetime, timedelta
+from datetime import datetime, time as datetime_time, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from io import StringIO
 
 from django.contrib.auth.models import Group, User
+from django.core.management import call_command
 from django.test import TestCase, Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from openpyxl import Workbook
 
 from .models import (
     BriseSensorReading, CalendarioRegra, CartaoRFID,
@@ -206,3 +211,32 @@ class TestPointWorkflow(TestCase):
         self.assertEqual(accepted.status_code, 302)
         self.assertTrue(CalendarioRegra.objects.filter(nome='Feriado de teste').exists())
 
+
+class TestImportRfidExcel(TestCase):
+    def test_imports_registers_from_excel_idempotently_and_supports_dry_run(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'RFID.xlsx'
+            workbook = Workbook()
+            sheet = workbook.active
+            sheet.title = 'Registros'
+            sheet.append(['Nome', 'UID', 'Data', 'Hora', 'Movimento'])
+            sheet.append(['Não Cadastrado', '97F3965F', datetime(2026, 12, 15), datetime_time(8, 30), 'Entrada'])
+            sheet.append(['Não Cadastrado', '131DE74C', datetime(2026, 12, 15), datetime_time(9, 0), 'Saída (Automática - Pós 20h)'])
+            workbook.save(path)
+
+            call_command('importar_planilha_ponto', '--xlsx', str(path), '--dry-run', stdout=StringIO())
+            self.assertEqual(RegistroPonto.objects.count(), 0)
+
+            call_command('importar_planilha_ponto', '--xlsx', str(path), stdout=StringIO())
+            call_command('importar_planilha_ponto', '--xlsx', str(path), stdout=StringIO())
+
+        self.assertEqual(RegistroPonto.objects.count(), 2)
+        known_record = RegistroPonto.objects.get(uid_tag='97F3965F')
+        self.assertEqual(known_record.usuario.username, 'fabiana')
+        self.assertEqual(known_record.tipo_movimento, RegistroPonto.ENTRADA)
+        self.assertEqual(known_record.data_ponto.isoformat(), '2026-12-15')
+        self.assertEqual(known_record.hora_ponto.isoformat(), '08:30:00')
+        unknown_record = RegistroPonto.objects.get(uid_tag='131DE74C')
+        self.assertIsNone(unknown_record.usuario)
+        self.assertEqual(unknown_record.nome_aluno, 'Não Cadastrado')
+        self.assertEqual(unknown_record.tipo_movimento, RegistroPonto.SAIDA)

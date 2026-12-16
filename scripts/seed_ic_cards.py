@@ -42,7 +42,7 @@ ALUNOS = [
     Aluno("Luize", "Baldoni", "luize", "0417796A2F6481"),
     Aluno("Gabrielle", "Barcellos", "gabrielle", "047D4B6A2F6480"),
     Aluno("Lyncoln", "Jurich", "lyncoln", "0485EB622F6480"),
-    Aluno("Eduarda", "Schossler", "eduarda", "0417796A2F6481", 10),
+    Aluno("Eduarda", "Schossler", "eduarda", "04C6676A2F6480", 10),
     Aluno("Amanda", "Belitz", "amanda", "0472EA622F6480"),
     Aluno("Fabiana", "Pimentel", "fabiana", "97F3965F"),
     Aluno("Agatha", "Duarte", "agatha", "E7CB925F", 16),

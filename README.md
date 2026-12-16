@@ -128,13 +128,11 @@ O firmware em `hardwares/esp8266_rfid_ponto.ino`:
 - envia o UID via `POST` em `text/plain` para `/api/ponto/` com o cabeçalho `X-API-KEY`
 - não chama mais o Google Apps Script
 
-Configure a mesma chave `PONTO_API_KEY` no `.env` do Django e em `ECOVIEW_API_KEY` no firmware antes de gravá-lo. O exemplo de deploy usa o domínio `ecotecview.duckdns.org` e HTTP na porta 80; substitua-o caso o servidor real use outro host. Para tráfego fora de uma rede confiável, configure TLS no Nginx antes de transmitir a chave.
+Configure a mesma chave `PONTO_API_KEY` no `.env` do Django e em `ECOVIEW_API_KEY` no firmware antes de gravá-lo. O firmware de ponto aponta para `http://10.5.1.100/api/ponto/`, e o Nginx deste deploy atende HTTP na porta 80. Se o IP do servidor mudar, atualize `ECOVIEW_API_URL`, o `server_name` do Nginx e inclua o IP em `DJANGO_ALLOWED_HOSTS`. Para tráfego fora de uma rede confiável, configure TLS no Nginx antes de transmitir a chave.
 
-Se o ESP8266 retornar `Código: -1` no envio ao Django, normalmente é porque a URL do backend está errada ou o servidor não está acessível na rede local.
+Se o ESP8266 retornar `Código: -1` no envio ao Django, normalmente é porque a URL/protocolo do backend está errado ou o servidor não está acessível na rede local. O firmware usa `WiFiClient` sem TLS; não use `https://` com essa configuração.
 Garanta que:
-- `ECOVIEW_API_URL` aponte para o domínio/IP real do servidor Django e use o protocolo correto:
-  - `https://...` se o nginx estiver com TLS/SSL
-  - `http://...` se estiver sem SSL
+- `ECOVIEW_API_URL` aponte para o endereço alcançável pelo ESP8266 e use `http://` quando o Nginx estiver somente na porta 80
 - o Django/Gunicorn esteja escutando na rede (`0.0.0.0` ou via nginx)
 - o IP do servidor esteja liberado em `ALLOWED_HOSTS` quando `DEBUG = False`
 
@@ -152,6 +150,15 @@ python manage.py fechar_semanas_ponto
 ```
 
 O importador é idempotente e informa divergências em relação ao `RFID_Banco_de_Horas.csv`; **não desligue o Apps Script até confirmar que o relatório não aponta divergências**. O fechamento semanal usa domingo a sábado e grava snapshots imutáveis.
+
+Para importar diretamente o histórico de batidas do arquivo Excel, use a aba `Registros`:
+
+```bash
+python manage.py importar_planilha_ponto --xlsx RFID.xlsx --dry-run
+python manage.py importar_planilha_ponto --xlsx RFID.xlsx
+```
+
+Essa opção importa apenas as batidas da aba `Registros` e ignora as demais abas. UID conhecidos são associados aos respectivos usuários; registros com UID desconhecido são preservados com cartão sem proprietário, sem atribuí-los a um aluno por suposição. Confira a simulação antes de executar sem `--dry-run`.
 
 Exemplo de requisição ESP8266:
 ```cpp

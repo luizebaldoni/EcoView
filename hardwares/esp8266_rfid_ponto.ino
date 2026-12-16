@@ -9,8 +9,8 @@
 const char* WIFI_SSID = "SUA_REDE_WIFI";
 const char* WIFI_PASSWORD = "SUA_SENHA_WIFI";
 
-// Nginx deste deploy atende HTTP na porta 80. Atualize domínio e chave em conjunto com .env.
-const char* ECOVIEW_API_URL = "http://ecotecview.duckdns.org/api/ponto/";
+// Nginx deste deploy atende HTTP na porta 80 na rede local.
+const char* ECOVIEW_API_URL = "http://10.5.1.100/api/ponto/";
 const char* ECOVIEW_API_KEY = "replace-with-a-long-random-shared-key";
 
 // ======================
@@ -143,4 +143,3 @@ void loop() {
 
   delay(250);
 }
-
