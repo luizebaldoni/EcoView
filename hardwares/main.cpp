@@ -47,9 +47,9 @@ const char* password = "CPE2013@";       // Senha da rede Wi-Fi
 
 // Endpoints do servidor Django
 // Ajuste: usar o endpoint da API Django que aceita POST JSON (receive_sensor_data)
-const char* serverReceiveUrl = "http://10.5.1.100:8000/api/receive/"; // POST para receber leituras
-const char* serverLatestUrl = "http://10.5.1.100:8000/api/latest/";   // GET último registro (opcional)
-const char* serverVerificaCartaoUrl = "http://10.5.1.100:8000/api/verifica_cartao/"; // POST para verificar UID RFID
+const char* serverReceiveUrl = "http://ecotecview.duckdns.org/api/receive/"; // POST para receber leituras ambientais
+const char* serverLatestUrl = "http://ecotecview.duckdns.org/api/latest/";   // GET último registro (opcional)
+const char* serverVerificaCartaoUrl = "http://ecotecview.duckdns.org/api/verifica_cartao/"; // POST para verificar UID RFID
 
 const unsigned long postingInterval = 30000;  // Intervalo de 5 minutos para envio de dados
 unsigned long lastSendTime = 0;                // Armazena o último tempo de envio
@@ -151,7 +151,7 @@ void setup() {
   // Diagnóstico extra: teste de conexão TCP antes do HTTP
   Serial.println("Testando conexão TCP com o servidor...");
   WiFiClient tcpClient;
-  if (tcpClient.connect("10.5.1.100", 22)) {
+  if (tcpClient.connect("ecotecview.duckdns.org", 80)) {
     Serial.println("Conexão TCP estabelecida com o servidor!");
     tcpClient.stop();
   } else {
@@ -525,7 +525,7 @@ void enviarDadosServidor(float* valoresSensores) {
         break;
       case 404:
         Serial.println("Erro 404 (Not Found) - URL do endpoint incorreta");
-        Serial.println((String)"      Endpoint atual: " + serverUrl);
+        Serial.println((String)"      Endpoint atual: " + serverReceiveUrl);
         break;
       case 500:
         Serial.println("Erro 500 (Server Error) - Problema no servidor Django");

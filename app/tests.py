@@ -189,3 +189,20 @@ class TestPointWorkflow(TestCase):
         self.assertIn(self.ic_user.get_full_name(), content)
         self.assertIn(self.other_user.get_full_name(), content)
 
+    def test_only_admin_can_manage_calendar_rules(self):
+        payload = {
+            'form_type': 'calendario',
+            'nome': 'Feriado de teste',
+            'tipo': CalendarioRegra.FERIADO,
+            'data_inicio': '2026-12-25',
+            'data_fim': '',
+            'observacao': '',
+        }
+        self.client.force_login(self.ic_user)
+        denied = self.client.post(self.dashboard_url, payload)
+        self.assertEqual(denied.status_code, 403)
+        self.client.force_login(self.admin_user)
+        accepted = self.client.post(self.dashboard_url, payload)
+        self.assertEqual(accepted.status_code, 302)
+        self.assertTrue(CalendarioRegra.objects.filter(nome='Feriado de teste').exists())
+
