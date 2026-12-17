@@ -29,6 +29,8 @@ class Command(BaseCommand):
 
         usuarios = list(get_user_model().objects.filter(is_active=True).filter(
             Q(cartaorfid__isnull=False) | Q(registros_ponto__isnull=False)
+        ).filter(
+            Q(perfil__isnull=True) | Q(perfil__conta_principal__isnull=True)
         ).distinct().order_by('pk'))
         fechamentos_pendentes = []
         if inicio:

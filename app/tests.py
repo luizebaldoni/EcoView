@@ -123,6 +123,106 @@ class TestPointWorkflow(TestCase):
         from .services.ponto_service import inicio_semana
         self.assertEqual(inicio_semana(timezone.localdate()), timezone.localdate() - timedelta(days=(timezone.localdate().weekday() + 1) % 7))
 
+    def test_alias_login_uses_primary_account_history(self):
+        primary = User.objects.create_user(
+            username='pessoa_ic',
+            password='secret123',
+            first_name='Pessoa',
+            last_name='Teste',
+        )
+        primary.groups.add(self.ic_group)
+        PerfilUsuario.objects.create(user=primary, role=PerfilUsuario.ROLE_IC)
+        alias = User.objects.create_user(
+            username='pessoa',
+            password='secret123',
+            first_name='Pessoa',
+            last_name='Teste',
+        )
+        alias.groups.add(self.ic_group)
+        PerfilUsuario.objects.create(user=alias, role=PerfilUsuario.ROLE_IC)
+        card = CartaoRFID.objects.create(uid='ALIAS01', usuario=alias)
+        record = self._create_manual_record(alias, card, RegistroPonto.ENTRADA)
+        closure = FechamentoSemanal.objects.create(
+            usuario=alias,
+            semana_inicio=date(2026, 12, 6),
+            semana_fim=date(2026, 12, 12),
+            trabalhado_segundos=3600,
+            meta_segundos=0,
+            saldo_segundos=3600,
+        )
+
+        call_command('vincular_logins_pessoa', '--apply', stdout=StringIO())
+        alias.refresh_from_db()
+        card.refresh_from_db()
+        record.refresh_from_db()
+        closure.refresh_from_db()
+        self.assertEqual(alias.perfil.conta_principal_id, primary.pk)
+        self.assertEqual(card.usuario_id, primary.pk)
+        self.assertEqual(record.usuario_id, primary.pk)
+        self.assertEqual(closure.usuario_id, primary.pk)
+
+        self.client.force_login(alias)
+        response = self.client.get(self.dashboard_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'ALIAS01')
+        self.assertEqual(list(response.context['page_obj'].object_list), [record])
+        self.assertEqual(response.context['bank_rows'][0]['usuario'].pk, primary.pk)
+
+    def test_account_link_dry_run_does_not_change_records(self):
+        alias = User.objects.create_user(
+            username='pessoa',
+            first_name='Pessoa',
+            last_name='Teste',
+        )
+        primary = User.objects.create_user(
+            username='pessoa_pós',
+            first_name='Pessoa',
+            last_name='Teste',
+        )
+        card = CartaoRFID.objects.create(uid='ALIAS02', usuario=alias)
+        record = self._create_manual_record(alias, card, RegistroPonto.ENTRADA)
+
+        output = StringIO()
+        call_command('vincular_logins_pessoa', stdout=output)
+
+        self.assertIn('pessoa -> pessoa_pós', output.getvalue())
+        card.refresh_from_db()
+        record.refresh_from_db()
+        self.assertEqual(card.usuario_id, alias.pk)
+        self.assertEqual(record.usuario_id, alias.pk)
+
+    def test_account_link_aborts_when_weekly_closures_conflict(self):
+        primary = User.objects.create_user(
+            username='pessoa_ic',
+            first_name='Pessoa',
+            last_name='Teste',
+        )
+        alias = User.objects.create_user(
+            username='pessoa',
+            first_name='Pessoa',
+            last_name='Teste',
+        )
+        card = CartaoRFID.objects.create(uid='ALIAS03', usuario=alias)
+        week_start = date(2026, 12, 6)
+        for user in (primary, alias):
+            FechamentoSemanal.objects.create(
+                usuario=user,
+                semana_inicio=week_start,
+                semana_fim=week_start + timedelta(days=6),
+                trabalhado_segundos=3600,
+                meta_segundos=0,
+                saldo_segundos=3600,
+            )
+
+        from django.core.management.base import CommandError
+        with self.assertRaisesMessage(CommandError, 'fechamentos semanais duplicados'):
+            call_command('vincular_logins_pessoa', '--apply', stdout=StringIO())
+
+        card.refresh_from_db()
+        self.assertEqual(card.usuario_id, alias.pk)
+        self.assertEqual(FechamentoSemanal.objects.filter(usuario=alias).count(), 1)
+        self.assertFalse(PerfilUsuario.objects.filter(user=alias).exists())
+
     @patch('django.utils.timezone.localdate', return_value=date(2026, 12, 21))
     def test_weekly_command_catches_up_all_weeks_after_last_snapshot(self, _localdate):
         self.other_card.delete()

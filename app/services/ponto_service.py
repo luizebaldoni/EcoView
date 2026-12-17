@@ -11,6 +11,7 @@ from app.models import (
     Justificativa,
     RegistroPonto,
 )
+from app.services.identity_service import conta_principal
 
 
 def inicio_semana(data):
@@ -177,6 +178,7 @@ def calcular_aderencia_grade(usuario, semana_inicio):
 
 def fechar_semana(usuario, semana_inicio):
     """Cria um fechamento semanal uma única vez; fechamentos existentes nunca são alterados."""
+    usuario = conta_principal(usuario)
     semana_inicio = inicio_semana(semana_inicio)
     semana_fim = semana_inicio + timedelta(days=6)
     spans = _intervalos_trabalhados(usuario, semana_inicio, semana_fim)
@@ -221,4 +223,3 @@ def fechar_entradas_pos_20h(agora=None):
             ))
             fechadas += 1
     return fechadas
-

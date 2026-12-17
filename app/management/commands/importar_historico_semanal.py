@@ -21,6 +21,7 @@ from app.models import (
     RegistroPonto,
     normalize_rfid_uid,
 )
+from app.services.identity_service import conta_principal
 
 
 def _norm(value):
@@ -129,6 +130,7 @@ def _resolve_users(roster):
             user for user in users
             if _norm(user.get_full_name()) == name_key or _norm(user.username) == name_key
         ]
+        matches = list({conta_principal(user).pk: conta_principal(user) for user in matches}.values())
         usable = [user for user in matches if user.has_usable_password()]
         if len(usable) == 1:
             resolved[uid] = usable[0]

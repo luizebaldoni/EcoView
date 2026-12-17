@@ -65,6 +65,18 @@ Server deployment checklist for EcoView
    If dry-run reports a missing/ambiguous identity or an account without a
    usable password, stop and resolve the account first; do not run the import.
 
+10.1) Associate duplicate logins with the canonical person account
+   Preview exact-name duplicate accounts whose canonical login ends in `_ic`
+   or `_pós`:
+   python manage.py vincular_logins_pessoa
+   Review every proposed `alias -> canonical login` association. The command
+   keeps all accounts active, moves cards, point records, weekly closures,
+   schedules, and justifications to the canonical login, and makes both logins
+   use the canonical person's point history. If any weekly closures collide or
+   a group has zero/multiple canonical logins, it aborts without changes.
+   Apply only after reviewing the preview:
+   python manage.py vincular_logins_pessoa --apply
+
 11) Schedule weekly closing
    sudo cp deploy/ecoview-close-weekly.service /etc/systemd/system/
    sudo cp deploy/ecoview-close-weekly.timer /etc/systemd/system/

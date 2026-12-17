@@ -44,6 +44,14 @@ class PerfilUsuario(models.Model):
         (ROLE_SUPERVISOR, 'Pós-Graduação / Coordenador / Supervisor'),
     )
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='perfil')
+    conta_principal = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='contas_alternativas',
+        help_text='Conta principal da pessoa quando este login é alternativo.',
+    )
     role = models.CharField(max_length=20, choices=ROLE_CHOICES, default=ROLE_IC)
     meta_semanal_segundos = models.PositiveIntegerField(default=20 * 60 * 60, verbose_name='Meta semanal (segundos)')
     data_inicio = models.DateField(null=True, blank=True, verbose_name='Data de início')
@@ -192,6 +200,12 @@ class FechamentoSemanal(models.Model):
         if self.pk and type(self).objects.filter(pk=self.pk).exists():
             raise ValidationError('Fechamentos semanais são imutáveis.')
         super().save(*args, **kwargs)
+
+    def reassign_user(self, usuario):
+        if not self.pk:
+            raise ValidationError('O fechamento precisa estar salvo antes da reassociação.')
+        type(self).objects.filter(pk=self.pk).update(usuario=usuario)
+        self.usuario = usuario
 
     def delete(self, *args, **kwargs):
         raise ValidationError('Fechamentos semanais são imutáveis.')

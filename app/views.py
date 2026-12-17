@@ -39,6 +39,7 @@ from .services.ponto_service import (
   inicio_semana,
   registrar_batida,
 )
+from .services.identity_service import conta_principal
 
 
 IC_GROUPS = {'ic'}
@@ -62,6 +63,7 @@ def _profile_role(user):
 def user_is_ic(user):
   if not user.is_authenticated:
     return False
+  user = conta_principal(user)
   if user.is_staff or user.is_superuser:
     return False
   return _profile_role(user) == PerfilUsuario.ROLE_IC or bool(_user_group_names(user) & IC_GROUPS)
@@ -70,6 +72,7 @@ def user_is_ic(user):
 def user_is_admin_like(user):
   if not user.is_authenticated:
     return False
+  user = conta_principal(user)
   if user.is_staff or user.is_superuser:
     return True
   return _profile_role(user) in {PerfilUsuario.ROLE_ADMIN, PerfilUsuario.ROLE_SUPERVISOR} or bool(_user_group_names(user) & ADMIN_GROUPS)
@@ -80,6 +83,7 @@ def user_is_authorized_for_login(user):
     return False
   if not user.is_active:
     return False
+  user = conta_principal(user)
   if user.is_staff or user.is_superuser:
     return True
   if _profile_role(user) in {PerfilUsuario.ROLE_IC, PerfilUsuario.ROLE_ADMIN, PerfilUsuario.ROLE_SUPERVISOR}:
@@ -170,12 +174,14 @@ def _point_queryset_for_user(request):
   queryset = RegistroPonto.objects.select_related('cartao', 'usuario', 'cartao__usuario').all()
   if user_is_admin_like(request.user):
     return queryset
-  return queryset.filter(usuario=request.user)
+  return queryset.filter(usuario=conta_principal(request.user))
 
 
 def _admin_users_queryset():
   return User.objects.filter(
     Q(groups__name='ic') | Q(perfil__role=PerfilUsuario.ROLE_IC) | Q(cartaorfid__isnull=False)
+  ).filter(
+    Q(perfil__isnull=True) | Q(perfil__conta_principal__isnull=True)
   ).distinct().order_by('first_name', 'username')
 
 
@@ -423,6 +429,7 @@ def latest_sensor_data(request):
 def ponto_dashboard(request):
   if not (user_is_ic(request.user) or user_is_admin_like(request.user)):
     return _permission_denied(request)
+  pessoa = conta_principal(request.user)
 
   form_classes = {
     'calendario': CalendarioRegraForm,
@@ -456,7 +463,7 @@ def ponto_dashboard(request):
   hoje = timezone.localdate()
   semana_inicio, semana_fim = _week_range(hoje)
   is_admin = user_is_admin_like(request.user)
-  selected_user = request.user
+  selected_user = pessoa
   if is_admin:
     selected_user = None
     if request.GET.get('aluno'):
@@ -477,7 +484,7 @@ def ponto_dashboard(request):
       bank_users_queryset = bank_users_queryset.filter(pk=selected_user.pk)
     bank_users = list(bank_users_queryset)
   else:
-    bank_users = [request.user]
+    bank_users = [pessoa]
   card_uids = {}
   for user_id, uid in CartaoRFID.objects.filter(usuario__in=bank_users).order_by('usuario_id', 'uid').values_list('usuario_id', 'uid'):
     card_uids.setdefault(user_id, uid)
@@ -514,7 +521,7 @@ def ponto_dashboard(request):
   if selected_user:
     history_queryset = history_queryset.filter(usuario=selected_user)
   elif not is_admin:
-    history_queryset = history_queryset.filter(usuario=request.user)
+    history_queryset = history_queryset.filter(usuario=pessoa)
   history = list(history_queryset.order_by('-semana_inicio', 'usuario__first_name', 'usuario__username'))
   for fechamento in history:
     fechamento.trabalhado_hhmm = _format_seconds(fechamento.trabalhado_segundos)
@@ -680,6 +687,10 @@ class CartaoRFIDForm(forms.ModelForm):
             'usuario': forms.Select(attrs={'class': 'form-select bg-light border-0'}),
         }
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['usuario'].queryset = _admin_users_queryset()
+
 
 class PerfilComCartaoForm(forms.Form):
     GROUP_CHOICES = (
@@ -801,7 +812,10 @@ def ponto_view(request):
         elif form_type == 'cartao':
             card_form = CartaoRFIDForm(request.POST)
             if card_form.is_valid():
-                card_form.save()
+                card = card_form.save(commit=False)
+                if card.usuario_id:
+                    card.usuario = conta_principal(card.usuario)
+                card.save()
                 messages.success(request, 'Cartão vinculado com sucesso.')
                 return redirect('cadastrar_cartao')
         else:
@@ -811,7 +825,9 @@ def ponto_view(request):
         registros = RegistroPonto.objects.select_related('cartao', 'usuario').all().order_by('-timestamp')
         cartoes = CartaoRFID.objects.select_related('usuario').order_by('usuario__first_name', 'usuario__last_name', 'uid')
     else:
-        registros = RegistroPonto.objects.select_related('cartao', 'usuario').filter(usuario=request.user).order_by('-timestamp')
+        registros = RegistroPonto.objects.select_related('cartao', 'usuario').filter(
+            usuario=conta_principal(request.user)
+        ).order_by('-timestamp')
         cartoes = []
 
     context = {

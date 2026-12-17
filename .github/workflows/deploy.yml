@@ -29,17 +29,23 @@ jobs:
             set -euo pipefail
             cd /home/ubuntu/ecoview/EcoView
             db_backup=/home/ubuntu/ecoview/db.sqlite3.deploy-backup
+            restore_db() {
+              if [ -f "$db_backup" ]; then
+                mv -f "$db_backup" db.sqlite3
+              fi
+            }
+            trap restore_db EXIT
             if [ -f db.sqlite3 ]; then
               mv db.sqlite3 "$db_backup"
             fi
             git rm --cached -f db.sqlite3 2>/dev/null || true
             git pull --ff-only origin main
-            if [ -f "$db_backup" ]; then
-              mv "$db_backup" db.sqlite3
-            fi
+            restore_db
+            trap - EXIT
             source /home/ubuntu/ecoview/venv/bin/activate
             pip install -r requirements.txt
             python manage.py migrate
+            python manage.py vincular_logins_pessoa --apply
             python manage.py collectstatic --noinput
             sudo systemctl restart gunicorn
             echo "Deploy automático finalizado com sucesso!"
