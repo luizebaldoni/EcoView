@@ -28,7 +28,15 @@ jobs:
           ssh -i ~/.ssh/id_rsa $SERVER_USER@$SERVER_IP << 'EOF'
             set -euo pipefail
             cd /home/ubuntu/ecoview/EcoView
-            git pull origin main
+            db_stashed=0
+            if git status --porcelain -- db.sqlite3 | grep -q .; then
+              git stash push -m "deploy-automation-db-$(date +%s)" -- db.sqlite3
+              db_stashed=1
+            fi
+            git pull --ff-only origin main
+            if [ "$db_stashed" = "1" ]; then
+              git stash pop
+            fi
             source /home/ubuntu/ecoview/venv/bin/activate
             pip install -r requirements.txt
             python manage.py migrate
