@@ -485,6 +485,10 @@ def ponto_dashboard(request):
     bank_users = list(bank_users_queryset)
   else:
     bank_users = [pessoa]
+  bank_users = list({
+    conta_principal(usuario).pk: conta_principal(usuario)
+    for usuario in bank_users
+  }.values())
   card_uids = {}
   for user_id, uid in CartaoRFID.objects.filter(usuario__in=bank_users).order_by('usuario_id', 'uid').values_list('usuario_id', 'uid'):
     card_uids.setdefault(user_id, uid)

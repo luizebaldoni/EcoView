@@ -169,7 +169,11 @@ class TestPointWorkflow(TestCase):
         self.assertEqual(response.context['bank_rows'][0]['usuario'].pk, primary.pk)
 
         self.client.force_login(self.admin_user)
-        admin_response = self.client.get(self.dashboard_url)
+        with patch(
+            'app.views._admin_users_queryset',
+            return_value=User.objects.filter(pk__in=[primary.pk, alias.pk]),
+        ):
+            admin_response = self.client.get(self.dashboard_url)
         self.assertEqual(admin_response.status_code, 200)
         bank_user_ids = [row['usuario'].pk for row in admin_response.context['bank_rows']]
         self.assertEqual(bank_user_ids.count(primary.pk), 1)
