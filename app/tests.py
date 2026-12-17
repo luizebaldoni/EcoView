@@ -744,6 +744,44 @@ class TestImportWeeklyHistory(TestCase):
         self.assertEqual(CalendarioRegra.objects.count(), 0)
         self.assertEqual(Justificativa.objects.count(), 0)
 
+    def test_resolves_primary_account_using_usable_linked_login(self):
+        self.user.set_unusable_password()
+        self.user.save(update_fields=['password'])
+
+        seed_profile, _ = PerfilUsuario.objects.get_or_create(
+            user=self.seed_user,
+            defaults={'role': PerfilUsuario.ROLE_IC},
+        )
+        seed_profile.conta_principal = self.user
+        seed_profile.save(update_fields=['conta_principal', 'atualizado_em'])
+
+        alias = User.objects.create_user(
+            username='ada_alternate',
+            password='alternate-secure-password',
+            first_name='Ada',
+            last_name='Lovelace',
+        )
+        PerfilUsuario.objects.create(
+            user=alias,
+            role=PerfilUsuario.ROLE_IC,
+            conta_principal=self.user,
+        )
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'RFID.xlsx'
+            self.create_workbook(path)
+            output = StringIO()
+            call_command(
+                'importar_historico_semanal',
+                '--xlsx',
+                str(path),
+                '--dry-run',
+                stdout=output,
+            )
+
+        self.assertIn('Ada Lovelace -> ada_lovelace', output.getvalue())
+        self.assertEqual(FechamentoSemanal.objects.count(), 0)
+
     def test_refuses_to_import_when_only_unusable_password_account_matches(self):
         self.user.set_unusable_password()
         self.user.save(update_fields=['password'])

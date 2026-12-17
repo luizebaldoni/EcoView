@@ -123,6 +123,11 @@ def _period(value):
 def _resolve_users(roster):
     user_model = get_user_model()
     users = list(user_model.objects.filter(is_active=True))
+    usable_account_ids = {
+        conta_principal(user).pk
+        for user in users
+        if user.has_usable_password()
+    }
     resolved = {}
     for uid, name in roster.items():
         name_key = _norm(name)
@@ -131,7 +136,7 @@ def _resolve_users(roster):
             if _norm(user.get_full_name()) == name_key or _norm(user.username) == name_key
         ]
         matches = list({conta_principal(user).pk: conta_principal(user) for user in matches}.values())
-        usable = [user for user in matches if user.has_usable_password()]
+        usable = [user for user in matches if user.pk in usable_account_ids]
         if len(usable) == 1:
             resolved[uid] = usable[0]
         elif not matches:
