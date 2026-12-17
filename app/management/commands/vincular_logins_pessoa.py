@@ -20,36 +20,50 @@ def _is_principal_login(user):
     return username.endswith(('_ic', '_pos'))
 
 
-def _find_links():
-    users_by_name = defaultdict(list)
-    for user in get_user_model().objects.all().order_by('pk'):
-        full_name = _normalize(user.get_full_name())
-        if full_name:
-            users_by_name[full_name].append(user)
+def _username_base(user):
+    username = unicodedata.normalize('NFKD', user.username).encode('ascii', 'ignore').decode().lower()
+    return re.sub(r'_(ic|pos)$', '', username)
 
+
+def _find_links():
+    users = list(get_user_model().objects.all().order_by('pk'))
+    principals = [user for user in users if _is_principal_login(user)]
     links = []
     unresolved = []
-    for users in users_by_name.values():
-        if len(users) < 2:
+
+    for index, first in enumerate(principals):
+        first_name = _normalize(first.get_full_name())
+        first_base = _username_base(first)
+        for second in principals[index + 1:]:
+            same_name = first_name and first_name == _normalize(second.get_full_name())
+            same_base = first_base and first_base == _username_base(second)
+            if same_name or same_base:
+                unresolved.append([first, second])
+
+    for source in users:
+        if _is_principal_login(source):
             continue
-        principals = [user for user in users if _is_principal_login(user)]
-        if len(principals) != 1:
-            unresolved.append(users)
+        source_name = _normalize(source.get_full_name())
+        source_base = _username_base(source)
+        candidates = [
+            principal for principal in principals
+            if (
+                source_name and source_name == _normalize(principal.get_full_name())
+            ) or (
+                source_base and source_base == _username_base(principal)
+            )
+        ]
+        profile = getattr(source, 'perfil', None)
+        if profile and profile.conta_principal_id:
+            if len(candidates) > 1:
+                unresolved.append([source, *candidates])
+            elif candidates and candidates[0].pk != profile.conta_principal_id:
+                unresolved.append([source, *candidates])
             continue
-        principal = principals[0]
-        principal_profile = getattr(principal, 'perfil', None)
-        if principal_profile and principal_profile.conta_principal_id:
-            unresolved.append(users)
-            continue
-        for user in users:
-            if user.pk == principal.pk:
-                continue
-            profile = getattr(user, 'perfil', None)
-            if profile and profile.conta_principal_id:
-                if profile.conta_principal_id != principal.pk:
-                    unresolved.append(users)
-                continue
-            links.append((user, principal))
+        if len(candidates) > 1:
+            unresolved.append([source, *candidates])
+        elif candidates:
+            links.append((source, candidates[0]))
     return links, unresolved
 
 

@@ -168,6 +168,13 @@ class TestPointWorkflow(TestCase):
         self.assertEqual(list(response.context['page_obj'].object_list), [record])
         self.assertEqual(response.context['bank_rows'][0]['usuario'].pk, primary.pk)
 
+        self.client.force_login(self.admin_user)
+        admin_response = self.client.get(self.dashboard_url)
+        self.assertEqual(admin_response.status_code, 200)
+        bank_user_ids = [row['usuario'].pk for row in admin_response.context['bank_rows']]
+        self.assertEqual(bank_user_ids.count(primary.pk), 1)
+        self.assertNotIn(alias.pk, bank_user_ids)
+
     def test_account_link_dry_run_does_not_change_records(self):
         alias = User.objects.create_user(
             username='pessoa',
@@ -190,6 +197,28 @@ class TestPointWorkflow(TestCase):
         record.refresh_from_db()
         self.assertEqual(card.usuario_id, alias.pk)
         self.assertEqual(record.usuario_id, alias.pk)
+
+    def test_account_link_matches_username_stem_when_display_names_differ(self):
+        primary = User.objects.create_user(
+            username='gabrielle_ic',
+            first_name='Gabrielle',
+            last_name='Barcellos IC',
+        )
+        alias = User.objects.create_user(
+            username='gabrielle',
+            first_name='Gabrielle',
+            last_name='Barcellos',
+        )
+        card = CartaoRFID.objects.create(uid='ALIAS04', usuario=alias)
+
+        output = StringIO()
+        call_command('vincular_logins_pessoa', '--apply', stdout=output)
+
+        alias.refresh_from_db()
+        card.refresh_from_db()
+        self.assertIn('gabrielle -> gabrielle_ic', output.getvalue())
+        self.assertEqual(alias.perfil.conta_principal_id, primary.pk)
+        self.assertEqual(card.usuario_id, primary.pk)
 
     def test_account_link_aborts_when_weekly_closures_conflict(self):
         primary = User.objects.create_user(
