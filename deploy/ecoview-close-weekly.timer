@@ -1,0 +1,10 @@
+[Unit]
+Description=Run EcoView weekly point closing every Monday
+
+[Timer]
+OnCalendar=Mon *-*-* 03:05:00 UTC
+Persistent=true
+Unit=ecoview-close-weekly.service
+
+[Install]
+WantedBy=timers.target

@@ -1,7 +1,8 @@
-from datetime import datetime, time as datetime_time, timedelta
+from datetime import date, datetime, time as datetime_time, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from io import StringIO
+from unittest.mock import patch
 
 from django.contrib.auth.models import Group, User
 from django.core.management import call_command
@@ -12,7 +13,7 @@ from openpyxl import Workbook
 
 from .models import (
     BriseSensorReading, CalendarioRegra, CartaoRFID,
-    GradeHorario, PerfilUsuario, RegistroPonto,
+    FechamentoSemanal, GradeHorario, Justificativa, PerfilUsuario, RegistroPonto,
 )
 
 class TestReceiveSensorData(TestCase):
@@ -122,6 +123,30 @@ class TestPointWorkflow(TestCase):
         from .services.ponto_service import inicio_semana
         self.assertEqual(inicio_semana(timezone.localdate()), timezone.localdate() - timedelta(days=(timezone.localdate().weekday() + 1) % 7))
 
+    @patch('django.utils.timezone.localdate', return_value=date(2026, 12, 21))
+    def test_weekly_command_catches_up_all_weeks_after_last_snapshot(self, _localdate):
+        self.other_card.delete()
+        FechamentoSemanal.objects.create(
+            usuario=self.ic_user,
+            semana_inicio=date(2026, 11, 29),
+            semana_fim=date(2026, 12, 5),
+            trabalhado_segundos=0,
+            meta_segundos=0,
+            saldo_segundos=0,
+        )
+
+        output = StringIO()
+        call_command('fechar_semanas_ponto', stdout=output)
+
+        self.assertIn('2 fechamento(s) semanal(is) criado(s).', output.getvalue())
+        self.assertTrue(FechamentoSemanal.objects.filter(
+            usuario=self.ic_user, semana_inicio=date(2026, 12, 6)
+        ).exists())
+        self.assertTrue(FechamentoSemanal.objects.filter(
+            usuario=self.ic_user, semana_inicio=date(2026, 12, 13)
+        ).exists())
+        self.assertEqual(FechamentoSemanal.objects.filter(usuario=self.other_user).count(), 0)
+
     def test_adjusted_meta_respects_start_date_and_holiday(self):
         from .services.ponto_service import calcular_meta_ajustada
         sunday = datetime(2025, 3, 2).date()
@@ -181,6 +206,64 @@ class TestPointWorkflow(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, self.ic_user.get_full_name())
         self.assertNotContains(response, self.other_user.get_full_name())
+
+    def test_dashboard_formats_history_and_shows_spreadsheet_identity_columns(self):
+        self._create_manual_record(self.ic_user, self.ic_card, RegistroPonto.ENTRADA, minutes_offset=-90)
+        self._create_manual_record(self.ic_user, self.ic_card, RegistroPonto.SAIDA, minutes_offset=-30)
+        today = timezone.localdate()
+        this_week_start = today - timedelta(days=(today.weekday() + 1) % 7)
+        previous_week_start = this_week_start - timedelta(days=7)
+        FechamentoSemanal.objects.create(
+            usuario=self.ic_user,
+            semana_inicio=previous_week_start,
+            semana_fim=previous_week_start + timedelta(days=6),
+            trabalhado_segundos=3600,
+            meta_segundos=7200,
+            saldo_segundos=-3600,
+        )
+
+        self.client.force_login(self.ic_user)
+        response = self.client.get(self.dashboard_url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'UID do cartão')
+        self.assertContains(response, 'ABC123')
+        self.assertContains(response, '01:00')
+        self.assertContains(response, '02:00')
+        self.assertContains(response, '-01:00')
+        self.assertNotContains(response, '3600 s')
+
+    def test_admin_sees_each_users_bank_and_history_separately(self):
+        self._create_manual_record(self.ic_user, self.ic_card, RegistroPonto.ENTRADA, minutes_offset=-90)
+        self._create_manual_record(self.other_user, self.other_card, RegistroPonto.ENTRADA, minutes_offset=-80)
+        self._create_manual_record(self.ic_user, self.ic_card, RegistroPonto.SAIDA, minutes_offset=-30)
+        self._create_manual_record(self.other_user, self.other_card, RegistroPonto.SAIDA, minutes_offset=-20)
+
+        today = timezone.localdate()
+        this_week_start = today - timedelta(days=(today.weekday() + 1) % 7)
+        previous_week_start = this_week_start - timedelta(days=7)
+        for user in (self.ic_user, self.other_user):
+            FechamentoSemanal.objects.create(
+                usuario=user,
+                semana_inicio=previous_week_start,
+                semana_fim=previous_week_start + timedelta(days=6),
+                trabalhado_segundos=3600,
+                meta_segundos=7200,
+                saldo_segundos=-3600,
+            )
+
+        self.client.force_login(self.admin_user)
+        response = self.client.get(self.dashboard_url)
+
+        self.assertEqual(response.status_code, 200)
+        bank_rows = response.context['bank_rows']
+        self.assertEqual(len(bank_rows), 2)
+        self.assertEqual({row['weekly_seconds'] for row in bank_rows}, {3600})
+        self.assertEqual(response.context['weekly_total_hhmm'], '02:00')
+        history_users = {item.usuario.username for item in response.context['historico_semanal']}
+        self.assertEqual(history_users, {self.ic_user.username, self.other_user.username})
+        self.assertContains(response, self.ic_user.get_full_name())
+        self.assertContains(response, self.other_user.get_full_name())
 
     def test_admin_can_export_csv(self):
         self._create_manual_record(self.ic_user, self.ic_card, RegistroPonto.ENTRADA, minutes_offset=-90)
@@ -390,6 +473,146 @@ class TestImportRfidExcel(TestCase):
         self.assertIsNone(unknown_record.usuario)
         self.assertEqual(unknown_record.nome_aluno, 'Não Cadastrado')
         self.assertEqual(unknown_record.tipo_movimento, RegistroPonto.SAIDA)
+
+
+class TestImportWeeklyHistory(TestCase):
+    def create_workbook(self, path):
+        workbook = Workbook()
+        users = workbook.active
+        users.title = 'Usuarios'
+        users.append([None, 'NOME', 'Porcentagem de Presença'])
+        users.append(['UID001', 'Ada Lovelace', 0])
+
+        history = workbook.create_sheet('Histórico Semanal')
+        history.append([
+            'Nome', 'UID', 'Período da Semana', 'Total Trabalhado', 'Meta',
+            'Saldo da Semana', 'Total em Segundos', 'Saldo em Segundos',
+        ])
+        history.append([
+            'Ada Lovelace', 'UID001', '11/10/2026 a 17/10/2026',
+            '01:00:00', '00:00:00', '+01:00:00', 3600, 3600,
+        ])
+
+        bank = workbook.create_sheet('Banco de Horas')
+        bank.append(['Nome', 'UID', 'Saldo do Banco', 'Saldo em Segundos'])
+        bank.append(['Ada Lovelace', 'UID001', '+01:00:00', 3600])
+
+        grade = workbook.create_sheet('GRADE_HORARIOS')
+        grade.append(['UID', 'Nome', 'Dia_Semana', 'Inicio', 'Fim'])
+        grade.append(['UID001', 'Ada Lovelace', 2, datetime_time(9), datetime_time(12)])
+
+        calendar = workbook.create_sheet('Calendario')
+        calendar.append(['data_inicio', 'data_fim', 'Descrição', 'fator', 'modo'])
+        calendar.append(['12/10/2026', '12/10/2026', 'Feriado', 0, 'GRADE'])
+        calendar.append([
+            '19/12/2026', '17/01/2026', 'Ferias coletiva 1109', 0, 'LIVRE',
+        ])
+
+        justifications = workbook.create_sheet('Justificativas')
+        justifications.append(['UID', 'Nome', 'data_inicio', 'data_fim', 'Motivo'])
+        justifications.append([
+            'UID00X', 'Ada Lovelace', '02/12/2026', '02/12/2026', 'Consulta',
+        ])
+        workbook.save(path)
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username='ada_lovelace',
+            password='original-secure-password',
+            first_name='Ada',
+            last_name='Lovelace',
+        )
+        self.seed_user = User.objects.create_user(
+            username='ada',
+            first_name='Ada',
+            last_name='Lovelace',
+        )
+        self.card = CartaoRFID.objects.create(uid='UID001', usuario=self.seed_user)
+        RegistroPonto.objects.create(
+            cartao=self.card,
+            usuario=self.seed_user,
+            nome_aluno='Ada',
+            uid_tag='UID001',
+            tipo_movimento=RegistroPonto.ENTRADA,
+            timestamp=timezone.now(),
+        )
+
+    def test_imports_history_rules_and_reconciles_identity_idempotently(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'RFID.xlsx'
+            self.create_workbook(path)
+
+            dry_run = StringIO()
+            call_command('importar_historico_semanal', '--xlsx', str(path), '--dry-run', stdout=dry_run)
+            self.assertIn('fechamentos_criados=1', dry_run.getvalue())
+            self.assertIn('associada a Ada Lovelace pelo nome único', dry_run.getvalue())
+            self.assertEqual(FechamentoSemanal.objects.count(), 0)
+            self.assertEqual(self.card.usuario, self.seed_user)
+
+            call_command('importar_historico_semanal', '--xlsx', str(path), stdout=StringIO())
+            call_command('importar_historico_semanal', '--xlsx', str(path), stdout=StringIO())
+
+        self.assertEqual(FechamentoSemanal.objects.count(), 1)
+        fechamento = FechamentoSemanal.objects.get()
+        self.assertEqual(fechamento.semana_inicio.isoformat(), '2026-10-11')
+        self.assertEqual(fechamento.semana_fim.isoformat(), '2026-10-17')
+        self.assertEqual(fechamento.saldo_segundos, 3600)
+        self.card.refresh_from_db()
+        self.assertEqual(self.card.usuario, self.user)
+        record = RegistroPonto.objects.get()
+        self.assertEqual(record.usuario, self.user)
+        self.assertEqual(record.nome_aluno, 'Ada Lovelace')
+        self.assertEqual(GradeHorario.objects.get().dia_semana, 1)
+        self.assertTrue(CalendarioRegra.objects.filter(
+            nome='Ferias coletiva 1109', data_fim=datetime(2027, 1, 17).date()
+        ).exists())
+        self.assertEqual(Justificativa.objects.count(), 1)
+        self.assertTrue(self.user.check_password('original-secure-password'))
+        self.assertFalse(self.seed_user.has_usable_password())
+
+    def test_conflicting_immutable_weekly_close_rolls_back_everything(self):
+        FechamentoSemanal.objects.create(
+            usuario=self.user,
+            semana_inicio=datetime(2026, 10, 11).date(),
+            semana_fim=datetime(2026, 10, 17).date(),
+            trabalhado_segundos=1,
+            meta_segundos=0,
+            saldo_segundos=1,
+        )
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'RFID.xlsx'
+            self.create_workbook(path)
+            from django.core.management.base import CommandError
+
+            with self.assertRaises(CommandError):
+                call_command('importar_historico_semanal', '--xlsx', str(path), stdout=StringIO())
+
+        self.card.refresh_from_db()
+        self.assertEqual(self.card.usuario, self.seed_user)
+        self.assertEqual(GradeHorario.objects.count(), 0)
+        self.assertEqual(CalendarioRegra.objects.count(), 0)
+        self.assertEqual(Justificativa.objects.count(), 0)
+
+    def test_refuses_to_import_when_only_unusable_password_account_matches(self):
+        self.user.set_unusable_password()
+        self.user.save(update_fields=['password'])
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'RFID.xlsx'
+            self.create_workbook(path)
+            from django.core.management.base import CommandError
+
+            with self.assertRaisesMessage(CommandError, 'nenhuma tem senha utilizável'):
+                call_command(
+                    'importar_historico_semanal',
+                    '--xlsx',
+                    str(path),
+                    '--dry-run',
+                    stdout=StringIO(),
+                )
+
+        self.card.refresh_from_db()
+        self.assertEqual(self.card.usuario, self.seed_user)
+        self.assertEqual(FechamentoSemanal.objects.count(), 0)
 
 
 class TestSeedRfidCards(TestCase):

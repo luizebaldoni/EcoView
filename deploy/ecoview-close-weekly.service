@@ -1,0 +1,13 @@
+[Unit]
+Description=Close completed EcoView point weeks
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/ecoview/EcoView
+EnvironmentFile=/home/ubuntu/ecoview/EcoView/.env
+ExecStartPre=/home/ubuntu/ecoview/venv/bin/python manage.py fechar_entradas_pos_20h
+ExecStart=/home/ubuntu/ecoview/venv/bin/python manage.py fechar_semanas_ponto

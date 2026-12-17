@@ -27,24 +27,34 @@ class Command(BaseCommand):
         if inicio and inicio_semana(fim) >= semana_atual:
             raise CommandError('Só é permitido fechar semanas completas anteriores à semana atual.')
 
-        usuarios = get_user_model().objects.filter(is_active=True).filter(
-            Q(perfil__role='ic') | Q(groups__name='ic') | Q(cartaorfid__isnull=False)
-        ).distinct().order_by('pk')
+        usuarios = list(get_user_model().objects.filter(is_active=True).filter(
+            Q(cartaorfid__isnull=False) | Q(registros_ponto__isnull=False)
+        ).distinct().order_by('pk'))
+        fechamentos_pendentes = []
         if inicio:
             inicio = inicio_semana(inicio)
             ultima_semana_solicitada = inicio_semana(fim)
-            semanas = []
+            semanas_solicitadas = []
             while inicio <= ultima_semana_solicitada:
-                semanas.append(inicio)
+                semanas_solicitadas.append(inicio)
                 inicio += timedelta(days=7)
+            fechamentos_pendentes = [
+                (usuario, semana) for usuario in usuarios for semana in semanas_solicitadas
+            ]
         else:
-            # Sem argumentos, fecha a semana anterior completa.
-            semanas = [semana_atual - timedelta(days=7)]
+            # Fecha semanas pendentes desde o último snapshot, inclusive após timer interrompido.
+            ultima_semana_completa = semana_atual - timedelta(days=7)
+            for usuario in usuarios:
+                ultima = usuario.fechamentos_semanais.order_by('-semana_inicio').values_list(
+                    'semana_inicio', flat=True
+                ).first()
+                proxima = ultima + timedelta(days=7) if ultima else ultima_semana_completa
+                while proxima <= ultima_semana_completa:
+                    fechamentos_pendentes.append((usuario, proxima))
+                    proxima += timedelta(days=7)
 
         criados = 0
-        for semana in semanas:
-            for usuario in usuarios.iterator():
-                _, criado = fechar_semana(usuario, semana)
-                criados += int(criado)
+        for usuario, semana in fechamentos_pendentes:
+            _, criado = fechar_semana(usuario, semana)
+            criados += int(criado)
         self.stdout.write(self.style.SUCCESS(f'{criados} fechamento(s) semanal(is) criado(s).'))
-

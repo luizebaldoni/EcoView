@@ -156,6 +156,7 @@ def _aggregate_totals_by_user(records):
       'usuario': usuario,
       'usuario_id': usuario_id,
       'nome': itens[0].nome_aluno if itens else (usuario.get_full_name() or usuario.username if usuario else 'Sem nome'),
+      'uid': next((item.uid_tag or item.cartao.uid for item in itens if item.uid_tag or item.cartao_id), ''),
       'total_seconds': total_seconds,
       'total_hhmm': _format_seconds(total_seconds),
       'total_decimal': round(total_seconds / 3600, 2),
@@ -454,26 +455,74 @@ def ponto_dashboard(request):
 
   hoje = timezone.localdate()
   semana_inicio, semana_fim = _week_range(hoje)
+  is_admin = user_is_admin_like(request.user)
   selected_user = request.user
-  if user_is_admin_like(request.user) and request.GET.get('aluno'):
-    selected_user = User.objects.filter(pk=request.GET.get('aluno')).first() or request.user
+  if is_admin:
+    selected_user = None
+    if request.GET.get('aluno'):
+      selected_user = _admin_users_queryset().filter(pk=request.GET.get('aluno')).first()
   weekly_queryset = _point_queryset_for_user(request).filter(data_ponto__range=(semana_inicio, semana_fim))
-  if user_is_admin_like(request.user) and selected_user != request.user:
+  if is_admin and selected_user:
     weekly_queryset = weekly_queryset.filter(usuario=selected_user)
-  weekly_seconds = _calculate_worked_seconds(list(weekly_queryset.order_by('timestamp')))
-  totais_por_usuario = _aggregate_totals_by_user(list(weekly_queryset.order_by('usuario__first_name', 'usuario__username', 'timestamp')))
-  weekly_meta = calcular_meta_ajustada(selected_user, semana_inicio)
-  weekly_balance = weekly_seconds - weekly_meta
-  historical_balance = FechamentoSemanal.objects.filter(
-    usuario=selected_user, semana_inicio__lt=semana_inicio
-  ).aggregate(total=Sum('saldo_segundos'))['total'] or 0
-  bank_balance = historical_balance + weekly_balance
-  adherence = calcular_aderencia_grade(selected_user, semana_inicio)
-  history = FechamentoSemanal.objects.filter(usuario=selected_user).order_by('-semana_inicio')[:20]
-  weekly_records = list(weekly_queryset.order_by('timestamp'))
-  daily_groups = defaultdict(list)
+  weekly_records = list(weekly_queryset.order_by('usuario_id', 'timestamp'))
+  weekly_records_by_user = defaultdict(list)
   for item in weekly_records:
-    daily_groups[item.data_ponto].append(item)
+    weekly_records_by_user[item.usuario_id].append(item)
+
+  totals_queryset = weekly_records
+  totais_por_usuario = _aggregate_totals_by_user(totals_queryset)
+  if is_admin:
+    bank_users_queryset = _admin_users_queryset()
+    if selected_user:
+      bank_users_queryset = bank_users_queryset.filter(pk=selected_user.pk)
+    bank_users = list(bank_users_queryset)
+  else:
+    bank_users = [request.user]
+  card_uids = {}
+  for user_id, uid in CartaoRFID.objects.filter(usuario__in=bank_users).order_by('usuario_id', 'uid').values_list('usuario_id', 'uid'):
+    card_uids.setdefault(user_id, uid)
+  historical_balances = dict(
+    FechamentoSemanal.objects.filter(
+      usuario__in=bank_users, semana_inicio__lt=semana_inicio
+    ).values('usuario_id').annotate(total=Sum('saldo_segundos')).values_list('usuario_id', 'total')
+  )
+  bank_rows = []
+  for usuario in bank_users:
+    worked_seconds = _calculate_worked_seconds(weekly_records_by_user.get(usuario.pk, []))
+    meta_seconds = calcular_meta_ajustada(usuario, semana_inicio)
+    balance_seconds = worked_seconds - meta_seconds
+    prior_balance = historical_balances.get(usuario.pk, 0) or 0
+    bank_rows.append({
+      'usuario': usuario,
+      'uid': card_uids.get(usuario.pk, ''),
+      'weekly_seconds': worked_seconds,
+      'weekly_hhmm': _format_seconds(worked_seconds),
+      'meta_seconds': meta_seconds,
+      'meta_hhmm': _format_seconds(meta_seconds),
+      'weekly_balance_seconds': balance_seconds,
+      'weekly_balance_hhmm': ('-' if balance_seconds < 0 else '') + _format_seconds(abs(balance_seconds)),
+      'bank_balance_seconds': prior_balance + balance_seconds,
+      'bank_balance_hhmm': ('-' if prior_balance + balance_seconds < 0 else '') + _format_seconds(abs(prior_balance + balance_seconds)),
+    })
+
+  weekly_seconds = sum(row['weekly_seconds'] for row in bank_rows)
+  weekly_meta = sum(row['meta_seconds'] for row in bank_rows)
+  weekly_balance = sum(row['weekly_balance_seconds'] for row in bank_rows)
+  bank_balance = sum(row['bank_balance_seconds'] for row in bank_rows)
+  adherence = calcular_aderencia_grade(selected_user or request.user, semana_inicio) if selected_user or not is_admin else None
+  history_queryset = FechamentoSemanal.objects.select_related('usuario')
+  if selected_user:
+    history_queryset = history_queryset.filter(usuario=selected_user)
+  elif not is_admin:
+    history_queryset = history_queryset.filter(usuario=request.user)
+  history = list(history_queryset.order_by('-semana_inicio', 'usuario__first_name', 'usuario__username'))
+  for fechamento in history:
+    fechamento.trabalhado_hhmm = _format_seconds(fechamento.trabalhado_segundos)
+    fechamento.meta_hhmm = _format_seconds(fechamento.meta_segundos)
+    fechamento.saldo_hhmm = ('-' if fechamento.saldo_segundos < 0 else '') + _format_seconds(abs(fechamento.saldo_segundos))
+  daily_groups_by_user_day = defaultdict(list)
+  for item in weekly_records:
+    daily_groups_by_user_day[(item.usuario_id, item.data_ponto)].append(item)
   chart_days = [semana_inicio + timedelta(days=offset) for offset in range(7)]
 
   context = {
@@ -486,10 +535,18 @@ def ponto_dashboard(request):
     'weekly_balance_seconds': weekly_balance,
     'weekly_balance_hhmm': ('-' if weekly_balance < 0 else '') + _format_seconds(abs(weekly_balance)),
     'bank_balance_hhmm': ('-' if bank_balance < 0 else '') + _format_seconds(abs(bank_balance)),
+    'bank_rows': bank_rows,
+    'selected_bank_user': selected_user,
     'grade_adherence': adherence,
     'historico_semanal': history,
     'chart_labels': [day.strftime('%a %d/%m') for day in chart_days],
-    'chart_values': [_calculate_worked_seconds(daily_groups.get(day, [])) / 3600 for day in chart_days],
+    'chart_values': [
+      sum(
+        _calculate_worked_seconds(daily_groups_by_user_day.get((usuario.pk, day), []))
+        for usuario in bank_users
+      ) / 3600
+      for day in chart_days
+    ],
     'gestao_grades': GradeHorario.objects.select_related('usuario').order_by('usuario__first_name', 'dia_semana') if user_is_admin_like(request.user) else [],
     'gestao_calendario': CalendarioRegra.objects.order_by('-data_inicio')[:30] if user_is_admin_like(request.user) else [],
     'gestao_justificativas': Justificativa.objects.select_related('usuario').order_by('-data_inicio')[:30] if user_is_admin_like(request.user) else [],

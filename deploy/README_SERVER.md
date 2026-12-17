@@ -30,6 +30,9 @@ Server deployment checklist for EcoView
 
 6) Collect static
    python manage.py collectstatic --noinput
+   The Django admin CSS/JS are served from STATIC_ROOT (`staticfiles/` by default).
+   Nginx must map `/static/` to `/var/www/ecoview/staticfiles/`, not the source
+   `static/` directory.
 
 7) Configure Gunicorn systemd unit
    Copy deploy/gunicorn.service -> /etc/systemd/system/gunicorn-ecoview.service
@@ -46,9 +49,38 @@ Server deployment checklist for EcoView
    tail -f /var/www/ecoview/logs/django.log
    curl -X GET http://127.0.0.1:8000/api/latest/
 
+10) Import historical weekly balances and spreadsheet rules
+   Copy `RFID.xlsx` to `/tmp/RFID.xlsx`, then run:
+   cd /home/ubuntu/ecoview/EcoView
+   source /home/ubuntu/ecoview/venv/bin/activate
+   python manage.py migrate --database=default
+   python manage.py importar_historico_semanal --xlsx /tmp/RFID.xlsx --dry-run
+   Review the identity mapping and counts before applying:
+   python manage.py importar_historico_semanal --xlsx /tmp/RFID.xlsx
+
+   This dedicated importer does not create users or change passwords. It imports
+   immutable weekly snapshots, schedule/calendar/justification rules, and
+   reassigns matching cards and their point records to the existing account.
+   Existing snapshots are preserved; conflicting values abort the transaction.
+   If dry-run reports a missing/ambiguous identity or an account without a
+   usable password, stop and resolve the account first; do not run the import.
+
+11) Schedule weekly closing
+   sudo cp deploy/ecoview-close-weekly.service /etc/systemd/system/
+   sudo cp deploy/ecoview-close-weekly.timer /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now ecoview-close-weekly.timer
+   systemctl list-timers ecoview-close-weekly.timer
+
+   The timer runs every Monday at 03:05 UTC (00:05 in São Paulo), closes
+   abandoned entries, then closes all completed weeks missing after each user's
+   latest snapshot. `Persistent=true` lets it catch up after downtime.
+
 Tip:
 - If login on the server says the user is not in an authorized group, re-run `python scripts/sync_authorized_users.py`.
 - If RFID cards/users are missing, run `python scripts/seed_ic_cards.py --dry-run` first, then `python scripts/seed_ic_cards.py` to create the UID bindings. For new users needing web access, prefer the administrator form in EcoView, which sets a temporary password and forces its change at first login.
+- Do not use `importar_planilha_ponto --xlsx` to import weekly history; use the dedicated `importar_historico_semanal` command above.
+- If Django admin appears unstyled, verify `STATIC_ROOT`, run `python manage.py collectstatic --noinput`, and ensure Nginx's `/static/` alias points to that directory.
 
 Notes:
  - This is a minimal guide. Adjust user/paths/ports for your setup. Secure secrets using a secrets manager if possible.

@@ -4,16 +4,94 @@
 {% block page_title %}Painel de Pontos{% endblock %}
 
 {% block content %}
-<div class="container-fluid px-0">
-    <div class="mb-3 d-flex flex-wrap gap-2" role="tablist" aria-label="Seções do ponto">
-        <button class="btn btn-success ponto-tab" type="button" data-tab="resumo">Resumo Semanal &amp; Gráficos</button>
-        <button class="btn btn-outline-success ponto-tab" type="button" data-tab="registros">Registros</button>
-        <button class="btn btn-outline-success ponto-tab" type="button" data-tab="banco">Banco de Horas</button>
-        <button class="btn btn-outline-success ponto-tab" type="button" data-tab="historico">Histórico Semanal</button>
-        {% if is_admin_like %}<button class="btn btn-outline-success ponto-tab" type="button" data-tab="gestao">Gestão</button>{% endif %}
+<style>
+    .ponto-dashboard {
+        --ponto-green: #16834b;
+        --ponto-ink: #1d2939;
+        --ponto-muted: #667085;
+        --ponto-line: #e7ebf0;
+        color: var(--ponto-ink);
+    }
+    .ponto-dashboard [data-tab-panel][hidden] { display: none !important; }
+    .ponto-tabs {
+        display: flex;
+        gap: .55rem;
+        overflow-x: auto;
+        padding: .2rem .1rem .75rem;
+        scrollbar-width: thin;
+    }
+    .ponto-tabs .ponto-tab {
+        flex: 0 0 auto;
+        border-radius: 999px;
+        padding: .6rem 1rem;
+        font-weight: 600;
+    }
+    .ponto-panel {
+        border: 1px solid var(--ponto-line) !important;
+        border-radius: 1rem !important;
+        box-shadow: 0 8px 26px rgba(16, 24, 40, .045) !important;
+    }
+    .ponto-dashboard .table { --bs-table-bg: transparent; margin-bottom: 0; }
+    .ponto-dashboard .table thead th {
+        background: #f7f9fb;
+        border-bottom: 1px solid var(--ponto-line);
+        color: #536171;
+        font-size: .73rem;
+        font-weight: 700;
+        letter-spacing: .045em;
+        padding: .85rem 1rem;
+        text-transform: uppercase;
+        white-space: nowrap;
+    }
+    .ponto-dashboard .table tbody td {
+        border-color: var(--ponto-line);
+        padding: .9rem 1rem;
+        vertical-align: middle;
+    }
+    .ponto-person-name { color: var(--ponto-ink); font-weight: 600; }
+    .ponto-person-user { color: var(--ponto-muted); font-size: .8rem; }
+    .ponto-uid {
+        background: #f1f7f4;
+        border: 1px solid #e0eee6;
+        border-radius: .4rem;
+        color: #286343;
+        display: inline-block;
+        font-size: .78rem;
+        padding: .25rem .45rem;
+        white-space: nowrap;
+    }
+    .ponto-movement {
+        align-items: center;
+        border-radius: 999px;
+        display: inline-flex;
+        font-size: .78rem;
+        font-weight: 600;
+        gap: .35rem;
+        padding: .35rem .65rem;
+        white-space: nowrap;
+    }
+    .ponto-entry { background: #eaf7ef; color: #187044; }
+    .ponto-exit { background: #fff0ed; color: #b54732; }
+    .ponto-date { font-weight: 600; white-space: nowrap; }
+    .ponto-time { color: var(--ponto-muted); font-size: .82rem; white-space: nowrap; }
+    .ponto-duration { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+    .ponto-filter-box { background: #f8fafb; border: 1px solid var(--ponto-line); border-radius: .85rem; padding: 1rem; }
+    @media (max-width: 575.98px) {
+        .ponto-panel { padding: 1rem !important; }
+        .ponto-dashboard .table tbody td { padding: .75rem; }
+    }
+</style>
+
+<div class="container-fluid px-0 ponto-dashboard">
+    <div class="ponto-tabs" role="tablist" aria-label="Seções do ponto">
+        <button class="btn btn-success ponto-tab" type="button" role="tab" aria-selected="true" data-tab="resumo"><i class="bi bi-grid-1x2 me-1"></i>Resumo</button>
+        <button class="btn btn-outline-success ponto-tab" type="button" role="tab" aria-selected="false" data-tab="registros"><i class="bi bi-clock-history me-1"></i>Batidas</button>
+        <button class="btn btn-outline-success ponto-tab" type="button" role="tab" aria-selected="false" data-tab="banco"><i class="bi bi-hourglass-split me-1"></i>Banco de horas</button>
+        <button class="btn btn-outline-success ponto-tab" type="button" role="tab" aria-selected="false" data-tab="historico"><i class="bi bi-calendar3 me-1"></i>Histórico semanal</button>
+        {% if is_admin_like %}<button class="btn btn-outline-success ponto-tab" type="button" role="tab" aria-selected="false" data-tab="gestao"><i class="bi bi-sliders me-1"></i>Gestão</button>{% endif %}
     </div>
 
-    <div class="card border-0 shadow-sm rounded-4 p-4 bg-white mb-4" data-tab-panel="registros">
+    <div class="card ponto-panel p-4 bg-white mb-4" data-tab-panel="registros" role="tabpanel">
         <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-3">
             <div>
                 <h4 class="fw-bold mb-1" style="color: #03a75a;">{{ request.user.get_full_name|default:request.user.username }}</h4>
@@ -33,9 +111,9 @@
             </div>
         </div>
 
-        <form method="get" class="row g-3 align-items-end">
+        <form method="get" class="ponto-filter-box row g-3 align-items-end">
             {% if is_admin_like %}
-                <div class="col-md-3">
+                <div class="col-lg-3 col-md-6">
                     <label for="filtro-aluno" class="form-label small text-secondary">Aluno IC</label>
                     <select id="filtro-aluno" name="aluno" class="form-select">
                         <option value="">Todos os alunos</option>
@@ -47,19 +125,19 @@
                     </select>
                 </div>
             {% endif %}
-            <div class="col-md-2">
+            <div class="col-lg-2 col-md-3">
                 <label for="filtro-data" class="form-label small text-secondary">Data</label>
                 <input id="filtro-data" type="date" name="data" value="{{ filtros.data }}" class="form-control">
             </div>
-            <div class="col-md-2">
+            <div class="col-lg-2 col-md-3">
                 <label for="filtro-inicio" class="form-label small text-secondary">Início</label>
                 <input id="filtro-inicio" type="date" name="inicio" value="{{ filtros.inicio }}" class="form-control">
             </div>
-            <div class="col-md-2">
+            <div class="col-lg-2 col-md-3">
                 <label for="filtro-fim" class="form-label small text-secondary">Fim</label>
                 <input id="filtro-fim" type="date" name="fim" value="{{ filtros.fim }}" class="form-control">
             </div>
-            <div class="col-md-2">
+            <div class="col-lg-2 col-md-3">
                 <label for="filtro-periodo" class="form-label small text-secondary">Intervalo</label>
                 <select id="filtro-periodo" name="periodo" class="form-select">
                     <option value="">Nenhum</option>
@@ -67,10 +145,10 @@
                     <option value="mes" {% if filtros.periodo == 'mes' %}selected{% endif %}>Mensal</option>
                 </select>
             </div>
-            <div class="col-md-1 d-grid">
+            <div class="col-6 col-lg-auto d-grid">
                 <button type="submit" class="btn btn-primary">Filtrar</button>
             </div>
-            <div class="col-md-1 d-grid">
+            <div class="col-6 col-lg-auto d-grid">
                 <a href="{% url 'ponto_dashboard' %}" class="btn btn-outline-secondary">Limpar</a>
             </div>
         </form>
@@ -78,14 +156,14 @@
 
     <div class="row g-4 mb-4" data-tab-panel="resumo">
         <div class="col-md-4">
-            <div class="card border-0 shadow-sm rounded-4 p-4 bg-white">
+            <div class="card ponto-panel p-4 bg-white h-100">
                 <span class="text-muted small">Horas acumuladas na semana</span>
                 <h3 class="fw-bold mb-1">{{ weekly_total_hhmm }}</h3>
                 <p class="mb-0 text-muted small">Total decimal: <strong>{{ weekly_total_decimal }}</strong></p>
             </div>
         </div>
         <div class="col-md-4">
-            <div class="card border-0 shadow-sm rounded-4 p-4 bg-white">
+            <div class="card ponto-panel p-4 bg-white h-100">
                 <span class="text-muted small">Último registro</span>
                 {% if registro_mais_recente %}
                     <h5 class="fw-bold mb-1">{{ registro_mais_recente.nome_aluno }}</h5>
@@ -97,7 +175,7 @@
             </div>
         </div>
         <div class="col-md-4">
-            <div class="card border-0 shadow-sm rounded-4 p-4 bg-white">
+            <div class="card ponto-panel p-4 bg-white h-100">
                 <span class="text-muted small">Escopo de visualização</span>
                 <h5 class="fw-bold mb-1">{% if is_admin_like %}Administrador{% else %}IC / Aluno{% endif %}</h5>
                 <p class="mb-0 text-muted small">{% if is_admin_like %}Pode consultar todos os alunos IC e exportar relatórios.{% else %}Pode consultar apenas seus próprios registros.{% endif %}</p>
@@ -105,33 +183,34 @@
         </div>
     </div>
 
-    <div class="card border-0 shadow-sm rounded-4 p-4 bg-white mb-4" data-tab-panel="resumo">
+    <div class="card ponto-panel p-4 bg-white mb-4" data-tab-panel="resumo" role="tabpanel">
         <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
             <h5 class="fw-bold mb-0 text-secondary">Horas semanais por aluno</h5>
-            <span class="badge bg-light text-dark">HH:MM e decimal</span>
+            <span class="badge bg-light text-dark">Identificação e horas da semana</span>
         </div>
         <div class="table-responsive">
             <table class="table table-hover align-middle mb-0">
                 <thead class="table-light">
                     <tr>
                         <th>Aluno</th>
-                        <th>Total HH:MM</th>
-                        <th>Total Decimal</th>
+                        <th>Usuário</th>
+                        <th>UID do cartão</th>
+                        <th>Horas na semana</th>
+                        <th>Horas decimais</th>
                     </tr>
                 </thead>
                 <tbody>
                     {% for total in totais_por_usuario %}
                         <tr>
-                            <td>
-                                <strong>{{ total.nome }}</strong><br>
-                                <span class="text-muted small">{{ total.usuario.username|default:"" }}</span>
-                            </td>
-                            <td>{{ total.total_hhmm }}</td>
-                            <td>{{ total.total_decimal }}</td>
+                            <td><span class="ponto-person-name">{{ total.nome|default:"Sem nome" }}</span></td>
+                            <td class="ponto-person-user">{{ total.usuario.username|default:"—" }}</td>
+                            <td><code class="ponto-uid">{{ total.uid|default:"—" }}</code></td>
+                            <td class="ponto-duration">{{ total.total_hhmm }}</td>
+                            <td class="ponto-duration">{{ total.total_decimal }} h</td>
                         </tr>
                     {% empty %}
                         <tr>
-                            <td colspan="3" class="text-center text-muted py-4">Nenhum total calculado para os filtros selecionados.</td>
+                            <td colspan="5" class="text-center text-muted py-4">Nenhum total calculado para os filtros selecionados.</td>
                         </tr>
                     {% endfor %}
                 </tbody>
@@ -139,9 +218,12 @@
         </div>
     </div>
 
-    <div class="card border-0 shadow-sm rounded-4 p-4 bg-white" data-tab-panel="registros">
+    <div class="card ponto-panel p-4 bg-white" data-tab-panel="registros" role="tabpanel">
         <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
-            <h5 class="fw-bold mb-0 text-secondary">Registros de ponto</h5>
+            <div>
+                <h5 class="fw-bold mb-1 text-secondary">Batidas de ponto</h5>
+                <p class="text-muted small mb-0">Cada linha representa uma entrada ou saída registrada no leitor.</p>
+            </div>
             <span class="badge bg-light text-dark">{{ page_obj.paginator.count }} registros</span>
         </div>
 
@@ -150,11 +232,9 @@
                 <thead class="table-light">
                     <tr>
                         <th>Aluno</th>
-                        <th>UID</th>
-                        <th>Tipo</th>
-                        <th>Data</th>
-                        <th>Hora</th>
-                        <th>Timestamp</th>
+                        <th>UID do cartão</th>
+                        <th>Movimento</th>
+                        <th>Data e hora</th>
                         <th>Observação</th>
                         {% if is_admin_like %}<th>Ações</th>{% endif %}
                     </tr>
@@ -162,19 +242,23 @@
                 <tbody>
                     {% for registro in page_obj %}
                         <tr>
-                            <td>{{ registro.nome_aluno }}</td>
-                            <td><code>{{ registro.uid_tag }}</code></td>
+                            <td>
+                                <span class="ponto-person-name">{{ registro.nome_aluno|default:registro.usuario.get_full_name|default:registro.usuario.username|default:"Sem nome" }}</span>
+                                {% if registro.usuario %}<br><span class="ponto-person-user">{{ registro.usuario.username }}</span>{% endif %}
+                            </td>
+                            <td><code class="ponto-uid">{{ registro.uid_tag|default:registro.cartao.uid }}</code></td>
                             <td>
                                 {% if registro.tipo_movimento == 'ENTRADA' %}
-                                    <span class="badge bg-success">Entrada</span>
+                                    <span class="ponto-movement ponto-entry"><i class="bi bi-box-arrow-in-right"></i>Entrada</span>
                                 {% else %}
-                                    <span class="badge bg-danger">Saída</span>
+                                    <span class="ponto-movement ponto-exit"><i class="bi bi-box-arrow-right"></i>Saída</span>
                                 {% endif %}
                             </td>
-                            <td>{{ registro.data_ponto|date:"d/m/Y" }}</td>
-                            <td>{{ registro.hora_ponto|time:"H:i:s" }}</td>
-                            <td>{{ registro.timestamp|date:"d/m/Y H:i:s" }}</td>
-                            <td>{{ registro.observacao|default:"-" }}</td>
+                            <td>
+                                <span class="ponto-date">{{ registro.data_ponto|date:"d/m/Y" }}</span><br>
+                                <span class="ponto-time">{{ registro.hora_ponto|time:"H:i:s" }}</span>
+                            </td>
+                            <td class="small">{{ registro.observacao|default:"—" }}</td>
                             {% if is_admin_like %}
                                 <td>
                                     <a href="{% url 'editar_registro_ponto' registro.pk %}" class="btn btn-sm btn-outline-primary">Editar</a>
@@ -183,7 +267,7 @@
                         </tr>
                     {% empty %}
                         <tr>
-                            <td colspan="{% if is_admin_like %}8{% else %}7{% endif %}" class="text-center text-muted py-4">Nenhum registro encontrado.</td>
+                            <td colspan="{% if is_admin_like %}6{% else %}5{% endif %}" class="text-center text-muted py-4">Nenhuma batida encontrada para os filtros selecionados.</td>
                         </tr>
                     {% endfor %}
                 </tbody>
@@ -205,40 +289,91 @@
         {% endif %}
     </div>
 
-    <div class="card border-0 shadow-sm rounded-4 p-4 bg-white mb-4" data-tab-panel="resumo">
+    <div class="card ponto-panel p-4 bg-white mb-4" data-tab-panel="resumo" role="tabpanel">
         <h5 class="fw-bold text-secondary">Progresso da semana</h5>
         <canvas id="progresso-semanal" height="100" aria-label="Horas trabalhadas por dia"></canvas>
     </div>
 
-    <div class="row g-4 mb-4" data-tab-panel="banco">
-        <div class="col-12"><div class="card border-0 shadow-sm rounded-4 p-4 bg-white">
-            <span class="text-muted small">Saldo acumulado no Banco de Horas</span><h2 class="fw-bold">{{ bank_balance_hhmm }}</h2>
-        </div></div>
-        <div class="col-md-4"><div class="card border-0 shadow-sm rounded-4 p-4 h-100">
-            <span class="text-muted small">Horas trabalhadas nesta semana</span><h3>{{ weekly_total_hhmm }}</h3>
-        </div></div>
-        <div class="col-md-4"><div class="card border-0 shadow-sm rounded-4 p-4 h-100">
-            <span class="text-muted small">Meta ajustada</span><h3>{{ weekly_meta_hhmm }}</h3>
-        </div></div>
-        <div class="col-md-4"><div class="card border-0 shadow-sm rounded-4 p-4 h-100">
-            <span class="text-muted small">Saldo semanal</span><h3>{{ weekly_balance_hhmm }}</h3>
-            <span class="text-muted small">Aderência à grade: {{ grade_adherence.percentual }}%</span>
-        </div></div>
+    <div class="mb-4" data-tab-panel="banco">
+        <div class="row g-3 mb-3">
+            <div class="col-md-4">
+                <div class="card ponto-panel p-4 bg-white h-100">
+                    <span class="text-muted small">{% if is_admin_like and not selected_bank_user %}Horas somadas da equipe nesta semana{% else %}Horas trabalhadas nesta semana{% endif %}</span>
+                    <strong class="display-6 fw-semibold mt-2">{{ weekly_total_hhmm }}</strong>
+                </div>
+            </div>
+            <div class="col-md-4">
+                <div class="card ponto-panel p-4 bg-white h-100">
+                    <span class="text-muted small">{% if is_admin_like and not selected_bank_user %}Metas semanais somadas{% else %}Meta ajustada{% endif %}</span>
+                    <strong class="display-6 fw-semibold mt-2">{{ weekly_meta_hhmm }}</strong>
+                </div>
+            </div>
+            <div class="col-md-4">
+                <div class="card ponto-panel p-4 bg-white h-100">
+                    <span class="text-muted small">{% if is_admin_like and not selected_bank_user %}Saldo semanal combinado{% else %}Saldo semanal{% endif %}</span>
+                    <strong class="display-6 fw-semibold mt-2 {% if weekly_balance_seconds < 0 %}text-danger{% else %}text-success{% endif %}">{{ weekly_balance_hhmm }}</strong>
+                    {% if not is_admin_like or selected_bank_user %}<span class="text-muted small mt-1">Aderência à grade: {{ grade_adherence.percentual }}%</span>{% endif %}
+                </div>
+            </div>
+        </div>
+
+        {% if is_admin_like %}
+        <div class="card ponto-panel p-4 bg-white">
+            <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-3">
+                <div>
+                    <h5 class="fw-bold text-secondary mb-1">Banco de horas por pessoa</h5>
+                    <p class="text-muted small mb-0">Saldo acumulado individual, incluindo os fechamentos anteriores.</p>
+                </div>
+                {% if selected_bank_user %}<a class="btn btn-sm btn-outline-secondary" href="{% url 'ponto_dashboard' %}?tab=banco">Ver equipe toda</a>{% endif %}
+            </div>
+            <div class="table-responsive">
+                <table class="table table-hover align-middle">
+                    <thead><tr><th>Aluno</th><th>Usuário</th><th>UID do cartão</th><th>Trabalhado na semana</th><th>Meta</th><th>Saldo semanal</th><th>Saldo acumulado</th></tr></thead>
+                    <tbody>
+                        {% for row in bank_rows %}
+                        <tr>
+                            <td class="ponto-person-name">{{ row.usuario.get_full_name|default:"Sem nome" }}</td>
+                            <td class="ponto-person-user">{{ row.usuario.username }}</td>
+                            <td><code class="ponto-uid">{{ row.uid|default:"—" }}</code></td>
+                            <td class="ponto-duration">{{ row.weekly_hhmm }}</td>
+                            <td class="ponto-duration">{{ row.meta_hhmm }}</td>
+                            <td class="ponto-duration {% if row.weekly_balance_seconds < 0 %}text-danger{% else %}text-success{% endif %}">{{ row.weekly_balance_hhmm }}</td>
+                            <td class="ponto-duration {% if row.bank_balance_seconds < 0 %}text-danger{% else %}text-success{% endif %}">{{ row.bank_balance_hhmm }}</td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="7" class="text-center text-muted py-4">Nenhum usuário com perfil de ponto encontrado.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% else %}
+        <div class="card ponto-panel p-4 bg-white">
+            <span class="text-muted small">Saldo acumulado no Banco de Horas</span>
+            <strong class="display-6 fw-semibold mt-2">{{ bank_balance_hhmm }}</strong>
+        </div>
+        {% endif %}
     </div>
 
-    <div class="card border-0 shadow-sm rounded-4 p-4 bg-white mb-4" data-tab-panel="historico">
-        <h5 class="fw-bold text-secondary mb-3">Fechamentos semanais imutáveis</h5>
+    <div class="card ponto-panel p-4 bg-white mb-4" data-tab-panel="historico" role="tabpanel">
+        <div class="mb-3">
+            <h5 class="fw-bold text-secondary mb-1">Histórico semanal</h5>
+            <p class="text-muted small mb-0">Totais fechados por semana, apresentados em horas e minutos.</p>
+        </div>
         <div class="table-responsive"><table class="table table-hover align-middle">
-            <thead class="table-light"><tr><th>Semana</th><th>Trabalhado</th><th>Meta</th><th>Saldo</th></tr></thead>
+            <thead class="table-light"><tr>{% if is_admin_like %}<th>Aluno</th><th>Usuário</th>{% endif %}<th>Semana</th><th>Trabalhado</th><th>Meta semanal</th><th>Saldo</th></tr></thead>
             <tbody>{% for fechamento in historico_semanal %}
-                <tr><td>{{ fechamento.semana_inicio|date:"d/m/Y" }}–{{ fechamento.semana_fim|date:"d/m/Y" }}</td>
-                    <td>{{ fechamento.trabalhado_segundos }} s</td><td>{{ fechamento.meta_segundos }} s</td><td>{{ fechamento.saldo_segundos }} s</td></tr>
-            {% empty %}<tr><td colspan="4" class="text-muted text-center">Ainda não há semanas fechadas.</td></tr>{% endfor %}</tbody>
+                <tr>{% if is_admin_like %}<td class="ponto-person-name">{{ fechamento.usuario.get_full_name|default:"Sem nome" }}</td><td class="ponto-person-user">{{ fechamento.usuario.username }}</td>{% endif %}
+                    <td>{{ fechamento.semana_inicio|date:"d/m/Y" }}–{{ fechamento.semana_fim|date:"d/m/Y" }}</td>
+                    <td class="ponto-duration">{{ fechamento.trabalhado_hhmm }}</td>
+                    <td class="ponto-duration">{{ fechamento.meta_hhmm }}</td>
+                    <td class="ponto-duration {% if fechamento.saldo_segundos < 0 %}text-danger{% else %}text-success{% endif %}">{{ fechamento.saldo_hhmm }}</td></tr>
+            {% empty %}<tr><td colspan="{% if is_admin_like %}6{% else %}4{% endif %}" class="text-muted text-center py-4">Ainda não há semanas fechadas.</td></tr>{% endfor %}</tbody>
         </table></div>
     </div>
 
     {% if is_admin_like %}
-    <div data-tab-panel="gestao" class="card border-0 shadow-sm rounded-4 p-4 bg-white mb-4">
+    <div data-tab-panel="gestao" class="card ponto-panel p-4 bg-white mb-4" role="tabpanel">
         <h5 class="fw-bold text-secondary">Gestão de ponto</h5>
         {% if management_error %}<div class="alert alert-danger">{{ management_error }}</div>{% endif %}
         <div class="row g-3 mb-4">
@@ -297,4 +432,3 @@
 })();
 </script>
 {% endblock %}
-
