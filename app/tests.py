@@ -224,6 +224,24 @@ class TestPointWorkflow(TestCase):
         self.assertEqual(alias.perfil.conta_principal_id, primary.pk)
         self.assertEqual(card.usuario_id, primary.pk)
 
+    def test_account_link_matches_nameless_login_to_exact_full_name(self):
+        primary = User.objects.create_user(
+            username='luize',
+            first_name='Luize',
+            last_name='Baldoni',
+        )
+        alias = User.objects.create_user(username='luizebaldoni')
+        card = CartaoRFID.objects.create(uid='0417796A2F6481', usuario=alias)
+
+        output = StringIO()
+        call_command('vincular_logins_pessoa', '--apply', stdout=output)
+
+        alias.refresh_from_db()
+        card.refresh_from_db()
+        self.assertIn('luizebaldoni -> luize', output.getvalue())
+        self.assertEqual(alias.perfil.conta_principal_id, primary.pk)
+        self.assertEqual(card.usuario_id, primary.pk)
+
     def test_account_link_aborts_when_weekly_closures_conflict(self):
         primary = User.objects.create_user(
             username='pessoa_ic',

@@ -53,6 +53,15 @@ def _find_links():
                 source_base and source_base == _username_base(principal)
             )
         ]
+        if not candidates and not source_name:
+            username_name = _normalize(source.username)
+            candidates = [
+                user for user in users
+                if user.pk != source.pk
+                and username_name
+                and username_name == _normalize(user.get_full_name())
+                and not _is_principal_login(user)
+            ]
         profile = getattr(source, 'perfil', None)
         if profile and profile.conta_principal_id:
             if len(candidates) > 1:
