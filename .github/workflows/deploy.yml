@@ -46,6 +46,7 @@ jobs:
             pip install -r requirements.txt
             python manage.py migrate
             python manage.py vincular_logins_pessoa --apply
+            python manage.py importar_historico_semanal --xlsx RFID.xlsx --dry-run
             python manage.py collectstatic --noinput
             sudo systemctl restart gunicorn
             echo "Deploy automático finalizado com sucesso!"
